@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dogbuddy.db import Database  # noqa: E402
+from dogbuddy.services import qc_service as qc_service_mod  # noqa: E402
 from dogbuddy.services.qc_service import QcService  # noqa: E402
 from dogbuddy.services.routing_service import RoutingService  # noqa: E402
 from dogbuddy.web.routes.qc import router as qc_router  # noqa: E402
@@ -134,6 +135,16 @@ def test_drift_alerts_on_high_reject_rate(env):
     acts = [r[0] for r in db._conn.execute(
         "select action from audit_log where action='qc:drift'")]
     assert len(acts) == 1, "只给超阈值的那个写审计"
+
+
+def test_drift_alerts_on_cold_start(env, monkeypatch):
+    """进程刚启动 monotonic 很小，第一次超阈值也必须告警。"""
+    qc, _routing, _db, _ = env
+    qc_service_mod._ALERTED.clear()
+    monkeypatch.setattr(qc_service_mod.time, "monotonic", lambda: 10.0)
+    _fill(qc, "L1", "cv-a", 12, 7)
+    res = qc.drift(min_samples=10, threshold=0.3)
+    assert res["new_alerts"], "冷启动不能把首次告警误判成冷却中"
 
 
 def test_drift_is_deduped_within_cooldown(env):

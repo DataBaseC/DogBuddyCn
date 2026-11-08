@@ -223,7 +223,10 @@ class QcService:
         now = time.monotonic()
         for a in alerts:
             key = f"{a['line']}|{a['model']}"
-            if now - _ALERTED.get(key, 0.0) >= float(cooldown_s):
+            # 冷启动不能用 0 当“上次告警”：monotonic 小于 cooldown 时第一次
+            # 告警会被误判成仍在冷却（服务启动后一小时内不报）。
+            last = _ALERTED.get(key)
+            if last is None or now - last >= float(cooldown_s):
                 _ALERTED[key] = now
                 fresh.append(a)
         if write_alert:

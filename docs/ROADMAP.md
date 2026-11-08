@@ -2747,3 +2747,11 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
   不再只杀父进程。
 - 删除死配置 `review.reviewer_model`；DB 历史列保留兼容。
 
+### 75.4 QC drift 冷启动（未发版，待批量发布）
+
+- `_ALERTED` 不再用 `0.0` 表示“从未告警”；首次超阈值必须立即
+  `new_alerts`，不会因 `monotonic() < cooldown` 被误判为冷却。
+- 新增回归：monkeypatch `monotonic` 为 10 秒，第一次 drift 仍告警。
+- 服务器全量 **1057 passed / 2 skipped**。
+- 按 owner 要求，本轮不升版本、不部署；生产仍为 0.31.0。
+
