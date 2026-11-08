@@ -8,6 +8,7 @@ Shadow mode never blocks delivery: the WorkItem keeps its status and only
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -50,8 +51,8 @@ def parse_verdict(text: str) -> dict[str, Any] | None:
 class ReviewService:
     def __init__(self, store: Any, windows: Any, bus: Any,
                  mode: str = "off", window_id: str = "",
-                 reviewer_model: str = "", db: Any = None,
-                 max_rework: int = 1):
+                 db: Any = None, max_rework: int = 1,
+                 timeout_s: float = 1800.0):
         self.store = store
         self.windows = windows
         self.bus = bus
@@ -59,17 +60,36 @@ class ReviewService:
         self.max_rework = max(0, int(max_rework))
         self.mode = str(mode or "off").lower()
         self.window_id = str(window_id or "")
-        self.reviewer_model = str(reviewer_model or "")
+        self.timeout_s = max(0.0, float(timeout_s or 0))
         self._subscribed = False
+        self._timeouts: dict[str, asyncio.Task] = {}
 
     @property
     def enabled(self) -> bool:
         return self.mode in ("shadow", "enforce") and self.store is not None
 
     def start(self) -> None:
-        if self.enabled and self.bus is not None and not self._subscribed:
+        if not self.enabled:
+            return
+        self._recover_orphans()
+        if self.bus is not None and not self._subscribed:
             self.bus.subscribe("run.finished", self.on_run_finished)
             self._subscribed = True
+
+    def _recover_orphans(self) -> None:
+        """重启后 queued/running 的 review 不可能再收到事件，转人工。"""
+        try:
+            rows = (self.store.list_review_requests(limit=1000, status="queued")
+                    + self.store.list_review_requests(limit=1000, status="running"))
+        except Exception:  # noqa: BLE001
+            logger.warning("review recovery scan failed", exc_info=True)
+            return
+        for req in rows:
+            try:
+                self._waiting(str(req.get("id") or ""),
+                              "review interrupted by restart")
+            except Exception:  # noqa: BLE001
+                logger.debug("review recovery item failed", exc_info=True)
 
     async def on_run_finished(self, event: Event) -> None:
         if not self.enabled:
@@ -122,15 +142,56 @@ class ReviewService:
             self.store.update_work_item(wid, review_status="error")
             return
         self.store.update_review_request(
-            req["id"], status="running", reviewer_run_id=handle.run_id,
-            reviewer_model=self.reviewer_model)
+            req["id"], status="running", reviewer_run_id=handle.run_id)
         self.store.update_work_item(wid, review_status="running")
+        self._arm_timeout(req["id"], handle.run_id)
         self._audit(f"review running: {req['id']} reviewer_run={handle.run_id}")
+
+    def _arm_timeout(self, review_id: str, reviewer_run_id: str) -> None:
+        if self.timeout_s <= 0:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._cancel_timeout(review_id)
+        self._timeouts[review_id] = loop.create_task(
+            self._watch_timeout(review_id, reviewer_run_id))
+
+    def _cancel_timeout(self, review_id: str) -> None:
+        task = self._timeouts.pop(review_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _watch_timeout(self, review_id: str, reviewer_run_id: str) -> None:
+        try:
+            await asyncio.sleep(self.timeout_s)
+        except asyncio.CancelledError:
+            return
+        req = self.store.get_review_request(review_id)
+        if req is None or str(req.get("status") or "") not in ("queued", "running"):
+            return
+        if reviewer_run_id and self.windows is not None:
+            try:
+                self.windows.cancel_run(reviewer_run_id)
+            except Exception:  # noqa: BLE001
+                logger.warning("review timeout cancel failed", exc_info=True)
+        self._waiting(review_id,
+                      f"review timeout after {self.timeout_s:.0f}s")
+        self._audit(f"review timeout: {review_id} run={reviewer_run_id}")
 
     def _finish_review(self, p: dict[str, Any]) -> None:
         run_id = str(p.get("id") or "")
         req = self.store.get_review_by_run(run_id)
         if req is None:
+            return
+        self._cancel_timeout(str(req.get("id") or ""))
+        run_status = str(p.get("status") or "")
+        if run_status != "done":
+            # Reviewer 自己没成功时，summary 里即使有 PASS 也不能放行。
+            self._waiting(req["id"], f"reviewer run status={run_status or 'unknown'}")
+            self._audit(f"review reviewer-run not done: {req['id']} "
+                        f"status={run_status} run={run_id}")
             return
         parsed = parse_verdict(str(p.get("summary") or ""))
         if parsed is None:

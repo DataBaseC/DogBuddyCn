@@ -8,7 +8,7 @@ import shlex
 from typing import Any
 
 from .registry import ToolContext, ToolResult
-from .shell_ops import _child_env
+from .shell_ops import _child_env, _kill_process_group, _spawn_kwargs
 
 MAX_OUTPUT = 12000
 
@@ -55,12 +55,17 @@ class RunTestsTool:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT, env=_child_env())
+                stderr=asyncio.subprocess.STDOUT, env=_child_env(),
+                **_spawn_kwargs())
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                # 只 kill 父进程会留下 pytest 子进程/孙进程；按进程组清理。
+                _kill_process_group(proc)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
                 return ToolResult.failure(f"测试超时（{timeout:.0f}s）：{cmd}")
         except FileNotFoundError:
             return ToolResult.failure(f"测试命令不存在：{argv[0]}")

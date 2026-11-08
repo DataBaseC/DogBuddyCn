@@ -150,11 +150,12 @@ class ReviewConfig(BaseModel):
     """v0.24.0：AI 审核。off / shadow（只记录）/ enforce（后续版本）。"""
     mode: str = "off"
     window_id: str = ""
-    reviewer_model: str = ""
     #: 只允许这些命令；run_tests 不接受任意 shell
     test_commands: list[str] = []
     #: enforce 模式下同一 WorkItem 最多自动返工次数
     max_rework: int = 1
+    #: reviewer 的 wall-clock 超时；超时取消 reviewer run 并转人工
+    timeout_s: float = 1800.0
 
 
 class AppConfig(BaseModel):

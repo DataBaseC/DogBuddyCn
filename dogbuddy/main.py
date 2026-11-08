@@ -224,9 +224,9 @@ class DogBuddyApp:
             self.kernel_store, self.windows, self.bus,
             mode=str(getattr(config.review, "mode", "off") or "off"),
             window_id=str(getattr(config.review, "window_id", "") or ""),
-            reviewer_model=str(getattr(config.review, "reviewer_model", "") or ""),
             db=self.db,
-            max_rework=int(getattr(config.review, "max_rework", 1) or 0))
+            max_rework=int(getattr(config.review, "max_rework", 1) or 0),
+            timeout_s=float(getattr(config.review, "timeout_s", 1800) or 0))
         # 启动清理：上个进程遗留的 running/paused 标成 interrupted
         # （否则重启/自升级后界面上会挂着永远"运行中"的僵尸行）
         interrupted = 0

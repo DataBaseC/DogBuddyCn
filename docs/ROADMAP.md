@@ -2737,3 +2737,13 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
   - 只有 reviewer 工位时 `/task` 返回“没有可用的员工工位”，不创建 WorkItem。
 - 测试覆盖：`shadow=false` 仍启用 intake；reviewer-only 拒绝派活。
 
+### 75.3 Review 可靠性（`0.31.0`）
+
+- 状态门禁：reviewer run 不是 `done` 时，即使 summary 含 `PASS` 也只转
+  `waiting_human`，绝不标记 done。
+- 重启恢复：`start()` 扫描 `queued/running` review，统一转 `waiting_human`。
+- wall-clock 超时：`review.timeout_s`（默认 1800）到点取消 reviewer run 并转人工。
+- `run_tests` 超时改为杀进程组（复用 `_spawn_kwargs/_kill_process_group`），
+  不再只杀父进程。
+- 删除死配置 `review.reviewer_model`；DB 历史列保留兼容。
+

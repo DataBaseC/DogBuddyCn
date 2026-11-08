@@ -35,6 +35,10 @@ class FakeWindows:
         self.calls.append(kw)
         return RunHandle(run_id=f"r{len(self.calls)}", work_item_id=kw.get("work_item_id", ""))
 
+    def cancel_run(self, run_id):
+        self.calls.append({"cancelled": run_id})
+        return {"ok": True}
+
 
 def _stack(tmp_path):
     db = Database(tmp_path / "rv.db")
@@ -107,6 +111,49 @@ def test_shadow_fail_only_records_not_rework(tmp_path):
     assert store.get_work_item(wi["id"])["status"] == "working"
     assert not fw.calls
     db.close()
+
+
+def test_reviewer_run_failed_cannot_pass(tmp_path):
+    db, store, wi = _stack(tmp_path)
+    svc = ReviewService(store, FakeWindows(), None, mode="enforce", db=db)
+    req, _ = store.create_review_request(work_item_id=wi["id"], run_id="r1")
+    store.update_review_request(req["id"], reviewer_run_id="rr1")
+    _run(svc.on_run_finished(Event("run.finished", {
+        "id": "rr1", "kind": "review", "status": "failed",
+        "summary": json.dumps({"verdict": "PASS", "summary": "looks ok"})})))
+    assert store.get_review_request(req["id"])["status"] == "waiting_human"
+    got = store.get_work_item(wi["id"])
+    assert got["status"] == "waiting_human" and got["review_status"] == "waiting_human"
+    db.close()
+
+
+def test_start_recovers_running_review_to_human(tmp_path):
+    db, store, wi = _stack(tmp_path)
+    req, _ = store.create_review_request(work_item_id=wi["id"], run_id="r1")
+    store.update_review_request(req["id"], status="running", reviewer_run_id="rr1")
+    svc = ReviewService(store, FakeWindows(), None, mode="shadow", db=db)
+    svc.start()
+    assert store.get_review_request(req["id"])["status"] == "waiting_human"
+    db.close()
+
+
+def test_review_timeout_cancels_and_waits_human(tmp_path):
+    async def main():
+        db, store, wi = _stack(tmp_path)
+        fw = FakeWindows()
+        svc = ReviewService(store, fw, None, mode="shadow", window_id="reviewer",
+                            db=db, timeout_s=0.05)
+        await svc.on_run_finished(Event("run.finished", {
+            "id": "r1", "kind": "router", "status": "done",
+            "work_item_id": wi["id"], "parent_run_id": "", "summary": "done"}))
+        req = store.get_review_by_source_run("r1")
+        assert req["status"] == "running"
+        await asyncio.sleep(0.12)
+        assert store.get_review_request(req["id"])["status"] == "waiting_human"
+        assert any(c.get("cancelled") == req["reviewer_run_id"] for c in fw.calls)
+        db.close()
+
+    _run(main())
 
 
 def test_enforce_pass_marks_done(tmp_path):
