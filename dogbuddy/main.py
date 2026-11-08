@@ -113,10 +113,10 @@ class DogBuddyApp:
                              if getattr(config, "kernel", None) is None
                              or config.kernel.enabled else None)
         self.bus = EventBus(outbox=self.kernel_store)
+        # v0.30.0：intake 只看 kernel 是否启用；`shadow` 只应是 route 的别名，
+        # 不能再把 route=auto + shadow=false 解成“Router 静默关闭”。
         self.intake = ShadowIntake(
-            self.kernel_store,
-            enabled=bool(self.kernel_store is not None
-                         and getattr(config.kernel, "shadow", True)))
+            self.kernel_store, enabled=bool(self.kernel_store is not None))
         # 注意：`self.router` 是网关 Router（QQ），这里用独立名字，避免被后面重置。
         self.kernel_router = KernelRouter(
             self.kernel_store, self.intake,

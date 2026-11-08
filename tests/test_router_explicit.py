@@ -83,6 +83,25 @@ def test_explicit_continue_reuses_work_item(tmp_path):
     db.close()
 
 
+def test_explicit_rejects_reviewer_only_pool(tmp_path):
+    class ReviewerOnly(FakeWindows):
+        def __init__(self):
+            super().__init__()
+            self.w = SimpleNamespace(id="rev", name="审", role="worker_reviewer",
+                                     status="idle", project_id="")
+
+        def get(self, wid):
+            return self.w if wid == "rev" else None
+
+    fw = ReviewerOnly()
+    db, store, router = _stack(tmp_path, windows=fw)
+    r = router.route_web(conversation="c1", text="/task 修登录", sender="u")
+    assert r["handled"] and r["action"] == "ask"
+    assert "没有可用的员工工位" in r["reply"]
+    assert fw.calls == [] and store.health()["work_items"] == 0
+    db.close()
+
+
 def test_explicit_without_worker_asks_not_fake_success(tmp_path):
     class NoWindows(FakeWindows):
         def list(self):

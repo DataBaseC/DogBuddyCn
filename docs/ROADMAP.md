@@ -2727,3 +2727,13 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
 - `cache.runtime_snapshot=true` 才启用；无 snapshot_store 的单测/嵌入保留旧布局。
 - 测试覆盖：同内容两轮只追加一次；memory 变化旧前缀不变、只多一条快照。
 
+### 75.2 Router 边界 P1（`0.30.0`）
+
+- `ShadowIntake` 只看 `kernel.enabled`，不再被 `kernel.shadow=false` 关掉；
+  `shadow` 保留为废弃别名，接管行为由 `route` 决定。
+- Router 候选工位必须可执行：
+  - 显式排除 `worker_reviewer/worker_architect/worker_chat`；
+  - 按角色 `can_deliver_alone` 或 `write_file/edit_file/shell` 判断；
+  - 只有 reviewer 工位时 `/task` 返回“没有可用的员工工位”，不创建 WorkItem。
+- 测试覆盖：`shadow=false` 仍启用 intake；reviewer-only 拒绝派活。
+

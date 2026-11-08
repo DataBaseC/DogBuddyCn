@@ -25,7 +25,8 @@ from helpers import FakeLLM  # noqa: E402
 TOKEN = "chat-token"
 
 
-def _app(tmp_path, monkeypatch, configured: bool = True) -> DogBuddyApp:
+def _app(tmp_path, monkeypatch, configured: bool = True,
+         kernel_shadow: bool = True) -> DogBuddyApp:
     monkeypatch.setenv("DOGBUDDY_CONFIG", str(tmp_path / "config.yaml"))
     if configured:
         llm = LLMConfig(base_url="http://invalid.local/v1", api_key="k", model="fake",
@@ -38,6 +39,7 @@ def _app(tmp_path, monkeypatch, configured: bool = True) -> DogBuddyApp:
         paths=PathsConfig(data_dir=str(tmp_path / "data"), workspaces_dir=str(tmp_path / "ws")),
     )
     cfg.gateway.enabled = False
+    cfg.kernel.shadow = bool(kernel_shadow)
     app = DogBuddyApp(cfg)
     fake = FakeLLM([LLMResponse(content="好的，已建好工位。")])
     app.llm_factory = lambda: fake
@@ -51,6 +53,11 @@ def test_kernel_router_is_wired_into_web(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
     assert app.kernel_router is not None
     assert app.web_services.router is app.kernel_router
+
+
+def test_intake_is_not_disabled_by_kernel_shadow_false(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, kernel_shadow=False)
+    assert app.intake.enabled is True
 
 
 def test_chat_requires_auth(tmp_path, monkeypatch):

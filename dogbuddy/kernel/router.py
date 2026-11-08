@@ -336,12 +336,31 @@ class KernelRouter:
         return {"handled": True, "action": "status",
                 "reply": "用法：/status <work_item_id>。"}
 
+    @staticmethod
+    def _can_execute(w: Any) -> bool:
+        """候选工位必须真的能交付：只读 reviewer/architect 不能接 /task。"""
+        role = str(getattr(w, "role", "") or "")
+        if role in ("admin", "supervisor", "worker_chat",
+                    "worker_reviewer", "worker_architect"):
+            return False
+        try:
+            from ..agents.core.roles import get_role
+            spec = get_role(role)
+        except Exception:  # noqa: BLE001
+            spec = None
+        if spec is None:
+            return False
+        if bool(getattr(spec, "can_deliver_alone", False)):
+            return True
+        names = set(getattr(spec, "tool_names", []) or [])
+        return bool(names & {"write_file", "edit_file", "shell"})
+
     def _select_window(self) -> Any:
         if self.windows is None:
             return None
         try:
             candidates = [w for w in self.windows.list()
-                          if w.role not in ("admin", "supervisor", "worker_chat")
+                          if self._can_execute(w)
                           and str(getattr(w, "status", "") or "") not in
                           ("stopped", "terminated", "disabled")]
         except Exception:  # noqa: BLE001
