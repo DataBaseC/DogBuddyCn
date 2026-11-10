@@ -66,6 +66,20 @@ def test_cache_hit_miss_backfill(tmp_path):
     db.close()
 
 
+def test_summary_groups_reset_reasons(tmp_path):
+    db, store = _store(tmp_path)
+    _rec(store, [("system", "s")], reason="first_request")
+    _rec(store, [("system", "s")], parts={"memory": "m2"},
+         reason="memory_changed")
+    s = store.cache_diag_summary(window_id="w1")
+    assert s["sample"] == 2
+    assert s["reset_reasons"]["first_request"] == 1
+    assert s["reset_reasons"]["memory_changed"] == 1
+    rows = store.list_cache_diags(window_id="w1")
+    assert len(rows) == 2 and rows[0]["reset_reason"] == "memory_changed"
+    db.close()
+
+
 def test_diagnostics_switch_skips_hook(tmp_path):
     from types import SimpleNamespace
     from dogbuddy.services.window_manager import WindowManager

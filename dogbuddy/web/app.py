@@ -23,6 +23,7 @@ from ..windows.compactor import compaction_stats as _compaction_stats
 from .routes import auth as auth_routes
 from .routes import capabilities as capabilities_routes
 from .routes import chat as chat_routes
+from .routes import cache as cache_routes
 from .routes import costs as costs_routes
 from .routes import decisions as decisions_routes
 from .routes import events as events_routes
@@ -222,6 +223,7 @@ def create_app(svc: WebServices) -> FastAPI:
     app.include_router(chat_routes.router(svc, auth_deps), prefix="/api")
     # v0.11.0：成本账本（工业自动化的第一步：先把钱变成数字）
     app.include_router(costs_routes.router(svc, auth_deps), prefix="/api")
+    app.include_router(cache_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(decisions_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(events_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(ledger_routes.router(svc, auth_deps), prefix="/api")

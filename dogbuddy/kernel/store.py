@@ -661,6 +661,37 @@ class KernelStore:
                 (str(window_id), int(limit))).fetchall()
         return [dict(r) for r in rows]
 
+    def list_cache_diags(self, limit: int = 50,
+                         window_id: str = "") -> list[dict[str, Any]]:
+        q = "SELECT * FROM cache_diagnostics"
+        args: list[Any] = []
+        if window_id:
+            q += " WHERE window_id=?"
+            args.append(str(window_id))
+        q += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def cache_diag_summary(self, window_id: str = "") -> dict[str, Any]:
+        where = " WHERE window_id=?" if window_id else ""
+        args: tuple = (str(window_id),) if window_id else ()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT reset_reason, COUNT(*) AS n, "
+                "SUM(cache_hit) AS hit, SUM(cache_miss) AS miss "
+                f"FROM cache_diagnostics{where} GROUP BY reset_reason", args).fetchall()
+            total = self._conn.execute(
+                f"SELECT COUNT(*) FROM cache_diagnostics{where}", args).fetchone()
+        reasons = {str(r[0] or "unknown"): int(r[1] or 0) for r in rows}
+        hit = sum(int(r[2] or 0) for r in rows)
+        miss = sum(int(r[3] or 0) for r in rows)
+        return {"sample": int(total[0] if total else 0),
+                "cache_hit_tokens": hit, "cache_miss_tokens": miss,
+                "hit_rate": (hit / (hit + miss)) if (hit + miss) else 0.0,
+                "reset_reasons": reasons}
+
     def latest_cache_diag(self, run_id: str = "",
                           window_id: str = "") -> dict[str, Any] | None:
         q = "SELECT * FROM cache_diagnostics WHERE 1=1"

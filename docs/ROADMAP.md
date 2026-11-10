@@ -2755,3 +2755,10 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
 - 服务器全量 **1057 passed / 2 skipped**。
 - 按 owner 要求，本轮不升版本、不部署；生产仍为 0.31.0。
 
+### 75.5 缓存诊断查询 API（未发版，待批量发布）
+
+- `GET /api/cache/diagnostics?window_id=&limit=`：最近请求形状 + reset_reason。
+- `GET /api/cache/diagnostics/summary`：样本数、hit/miss、命中率、原因分布。
+- 只读，不增加缓存写入；用于定位“为什么没命中”。
+- 服务器全量 **1058 passed / 2 skipped**。
+
