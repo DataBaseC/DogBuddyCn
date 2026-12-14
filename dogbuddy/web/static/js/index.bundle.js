@@ -436,9 +436,14 @@
 
     return global.fetch(url, init).then(function (res) {
       if (res.status === 401 && !opts.noAuthRedirect) {
-        clearToken();
-        if (global.App && typeof global.App.showLogin === 'function') {
-          global.App.showLogin('登录已失效，请重新登录');
+        // 只有「带着 token 仍被拒」才算登录失效。登录前/免登录页的后台轮询
+        // 可能晚到 401：若无条件 clearToken，会把用户刚输入/写入的 token 清掉
+        // （2026-12-14 实测：设置 token 后立刻被预登录 runs 轮询的 401 清空）。
+        if (token) {
+          clearToken();
+          if (global.App && typeof global.App.showLogin === 'function') {
+            global.App.showLogin('登录已失效，请重新登录');
+          }
         }
         throw new ApiError('未授权（401）：请重新登录', 401);
       }
@@ -11257,7 +11262,7 @@
           ['run.started', 'run.updated', 'run.finished'].forEach(function (t) {
             global.SSE.on(t, function (p) { global.Runs.onEvent(t, p); });
           });
-          global.Runs.bind();
+          // 运行台账轮询放到 boot()：登录前不发起 /api/runs，避免 401 与登录态竞争。
         }
       }
 
@@ -11350,6 +11355,7 @@
       if (global.Harness && global.Harness.init) global.Harness.init();
       /* SSE 实时事件接上（断线自动重连；退订/分发见 sse.js 与各视图钩子） */
       if (global.SSE) global.SSE.start();
+      if (global.Runs) global.Runs.bind();
       /* 待决红点初值（后续由 SSE decision.* 实时增减） */
       if (V.Decisions) {
         A.decisions.list('pending', 1).then(function (r) {

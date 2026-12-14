@@ -447,7 +447,7 @@
           ['run.started', 'run.updated', 'run.finished'].forEach(function (t) {
             global.SSE.on(t, function (p) { global.Runs.onEvent(t, p); });
           });
-          global.Runs.bind();
+          // 运行台账轮询放到 boot()：登录前不发起 /api/runs，避免 401 与登录态竞争。
         }
       }
 
@@ -540,6 +540,7 @@
       if (global.Harness && global.Harness.init) global.Harness.init();
       /* SSE 实时事件接上（断线自动重连；退订/分发见 sse.js 与各视图钩子） */
       if (global.SSE) global.SSE.start();
+      if (global.Runs) global.Runs.bind();
       /* 待决红点初值（后续由 SSE decision.* 实时增减） */
       if (V.Decisions) {
         A.decisions.list('pending', 1).then(function (r) {

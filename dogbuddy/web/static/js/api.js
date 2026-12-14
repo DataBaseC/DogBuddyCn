@@ -54,9 +54,14 @@
 
     return global.fetch(url, init).then(function (res) {
       if (res.status === 401 && !opts.noAuthRedirect) {
-        clearToken();
-        if (global.App && typeof global.App.showLogin === 'function') {
-          global.App.showLogin('登录已失效，请重新登录');
+        // 只有「带着 token 仍被拒」才算登录失效。登录前/免登录页的后台轮询
+        // 可能晚到 401：若无条件 clearToken，会把用户刚输入/写入的 token 清掉
+        // （2026-12-14 实测：设置 token 后立刻被预登录 runs 轮询的 401 清空）。
+        if (token) {
+          clearToken();
+          if (global.App && typeof global.App.showLogin === 'function') {
+            global.App.showLogin('登录已失效，请重新登录');
+          }
         }
         throw new ApiError('未授权（401）：请重新登录', 401);
       }
