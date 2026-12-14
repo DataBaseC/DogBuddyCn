@@ -47,6 +47,27 @@ def _sqlite_backup(db_path: str, dest: Path) -> None:
         src.close()
 
 
+def _running_app_pids() -> list[str]:
+    """Best-effort: detect a live `dogbuddy.main` (Linux /proc). The scrub must
+    run with the service stopped — writing 100+ rows concurrently with the app
+    is how 2026-12-14 ended in a WAL-vs-restore mismatch. Use --allow-running
+    only if you really know what you are doing."""
+    pids: list[str] = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return pids
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            raw = (d / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if b"dogbuddy.main" in raw and str(os.getpid()) != d.name:
+            pids.append(d.name)
+    return pids
+
+
 def scrub_db(db_path: str, dry_run: bool, report: list[str]) -> int:
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
@@ -125,9 +146,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry-run)")
     ap.add_argument("--extra-file", action="append", default=[], help="extra log/audit file to scrub")
     ap.add_argument("--no-backup", action="store_true")
+    ap.add_argument("--allow-running", action="store_true",
+                    help="scrub even if a dogbuddy process is live (NOT recommended)")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
+    live = _running_app_pids()
+    if live and not args.allow_running and not args.apply:
+        print(f"WARNING: DogBuddy is running (pid {', '.join(live)}).")
+        print("Stop it first (`serverpanel --apps stop dogbuddy` / `manage.py stop`),")
+        print("run with --apply, then start it again. Dry-run is allowed.")
+    elif live and not args.allow_running and args.apply:
+        print(f"REFUSING --apply while DogBuddy is running (pid {', '.join(live)}).")
+        print("Stop it first, or pass --allow-running (not recommended).")
+        return 2
     secrets = collect_secrets(cfg)
     register_secrets(config=cfg)
     db_path = args.db or cfg.db_path
