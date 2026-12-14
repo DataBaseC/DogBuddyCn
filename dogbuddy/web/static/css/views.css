@@ -714,7 +714,11 @@ tr.history-row td { background: rgba(255, 255, 255, 0.02); padding: 0 12px 14px;
 /* ---------------- 白名单角色下拉 ---------------- */
 .wl-role { width: 100%; min-width: 132px; height: 30px; font-size: 12px; }
 
-/* ---------------- 对话视图（控制台 ↔ 管理员 Agent） ---------------- */.chat-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* ---------------- 对话视图（控制台 ↔ 管理员 Agent） ---------------- */
+/* 工具栏与工具卡是两种东西：工具栏曾误用 .chat-tools，被下方 <details> 规则
+   覆盖成虚线卡片并被迫换行（2026-12-14 截图实测）。 */
+.chat-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chat-toolbar .select { min-width: 0; max-width: 260px; text-overflow: ellipsis; }
 
 /* ---------------- 项目管理页 ---------------- */
 #prj-list { display: flex; flex-direction: column; gap: 12px; }
@@ -897,6 +901,10 @@ tr.history-row td { background: rgba(255, 255, 255, 0.02); padding: 0 12px 14px;
 }
 @media (max-width: 720px) {
   .stat-grid { grid-template-columns: 1fr 1fr; }
+  .chat-toolbar { width: 100%; }
+  .chat-toolbar .select { max-width: 100%; flex: 1 1 100%; }
+  .chat-msg { max-width: 92%; }
+  .chat-input { gap: 8px; }
   .fm-panes { grid-template-columns: 1fr; }
   .fm-preview { display: none; }
   .fm-preview.show { display: flex; position: fixed; inset: 0; z-index: 90; background: var(--bg-1); }

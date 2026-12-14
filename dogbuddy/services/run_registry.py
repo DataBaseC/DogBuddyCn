@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..db import _now_iso, new_id
+from ..redact import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,10 @@ class RunRegistry:
         if status not in TERMINAL_STATUSES:
             raise ValueError(f"不是终态：{status}")
         current = self._active.get(run_id) or self._load(run_id)
+        # 幂等：重复 finish 不覆盖已有终态（父级对账/上层重试都可能再调一次）。
+        if current is not None and str(current.status or "") in TERMINAL_STATUSES:
+            self._active.pop(run_id, None)
+            return current
         # Review 的 JSON 结论经常超过 2k；普通运行仍保持小 summary，
         # 避免 runs/SSE 被长文本撑大。
         limit = 20000 if (current is not None and current.kind == "review") else 2000
@@ -254,10 +259,90 @@ class RunRegistry:
                           error_code=error_code or "", finished_at=_now_iso())
         if run is not None:
             self._active.pop(run_id, None)
+            # 父运行结束时，把仍未收尾的 live 子运行一并收掉（防止下一次
+            # 「自定义执行体提前 return」再泄漏）。子运行若还在执行，其自身
+            # 收尾会看到已终态并幂等跳过；这里只清账面。
+            try:
+                self._finish_live_children(run_id, status)
+            except Exception:  # noqa: BLE001 — 对账失败不能影响父终态
+                logger.warning("run child reconcile failed for %s", run_id,
+                               exc_info=True)
             self._emit("run.finished", run)
             logger.info("run finish %s status=%s %s", run.id, status,
                         (summary or "")[:120])
         return run
+
+    def _finish_live_children(self, parent_id: str, parent_status: str) -> int:
+        """Reconcile children left live after their parent reached a terminal state."""
+        if self.db is None:
+            return 0
+        child_status = "cancelled" if parent_status == "cancelled" else "interrupted"
+        try:
+            rows = self.db._conn.execute(
+                "SELECT id FROM runs WHERE parent_run_id=? AND status IN "
+                "('queued','running','paused','cancelling')", (parent_id,)).fetchall()
+        except Exception:  # noqa: BLE001
+            return 0
+        n = 0
+        for row in rows:
+            cid = str(row[0])
+            child = self._active.get(cid) or self._load(cid)
+            if child is None:
+                continue
+            try:
+                self.finish(cid, child_status,
+                            summary=f"父运行 {parent_id} 已结束，子运行未收尾（自动对账）",
+                            error_code="parent_finished")
+                try:
+                    if self.db is not None:
+                        self.db.audit("system", "run:orphan_child",
+                                      f"{cid} parent={parent_id} -> {child_status}")
+                except Exception:  # noqa: BLE001
+                    pass
+                n += 1
+            except Exception:  # noqa: BLE001
+                logger.debug("child reconcile failed for %s", cid, exc_info=True)
+        return n
+
+    def reap_stale(self, *, grace_s: float = 0.0) -> int:
+        """Self-heal bookkeeping rows whose lease expired and which are not live in memory.
+
+        Never touches a run tracked in `_active` (a long LLM call can legitimately
+        outlive its 300s lease), and never kills anything — it only marks the DB
+        row `interrupted` so the console stops showing a phantom "running".
+        """
+        if self.db is None:
+            return 0
+        from datetime import datetime, timedelta, timezone
+        cutoff = (datetime.now(timezone.utc) + timedelta(seconds=grace_s)).isoformat()
+        try:
+            rows = self.db._conn.execute(
+                "SELECT id, lease_until FROM runs WHERE status IN "
+                "('running','paused','cancelling')").fetchall()
+        except Exception:  # noqa: BLE001
+            return 0
+        n = 0
+        for row in rows:
+            rid = str(row[0])
+            if rid in self._active:
+                continue
+            lease = str(row[1] or "")
+            if lease and lease > cutoff:
+                continue
+            try:
+                self.update(rid, status="interrupted", error_code="lease_expired",
+                            summary="运行台账自愈：租约过期且无执行者（服务重启或收尾遗漏）",
+                            finished_at=_now_iso())
+                try:
+                    self.db.audit("system", "run:reap_stale", f"{rid} lease_expired")
+                except Exception:  # noqa: BLE001
+                    pass
+                n += 1
+            except Exception:  # noqa: BLE001
+                logger.debug("reap stale failed for %s", rid, exc_info=True)
+        if n:
+            logger.warning("运行台账自愈：%d 条过期租约 Run 标为 interrupted", n)
+        return n
 
     def attach_task(self, run_id: str, task: Any) -> None:
         """绑定 asyncio 任务 —— 取消时要真的把它打断（而不只是置个标志）。"""
@@ -437,6 +522,9 @@ class RunRegistry:
     def _persist(self, run: Run) -> None:
         if self.db is None:
             return
+        # 任务原文/摘要也可能夹带凭据（例如「把 config 贴进任务」）——落库前脱敏。
+        run.prompt = redact_text(run.prompt)
+        run.summary = redact_text(run.summary)
         vals = [getattr(run, c) for c in _DB_COLUMNS]
         try:
             self.db._conn.execute(

@@ -88,7 +88,7 @@ class JobManager:
         self.windows.db.audit("system", "job:update", f"{job_id} {list(fields)}")
         return job
 
-    def pause(self, job_id: str) -> str:
+    def pause(self, job_id: str, *, actor: str = "system", reason: str = "") -> str:
         """停用定时任务。
 
         v0.10.48（2026-10-22）：**必须留审计**。以前 pause/resume 一声不响，
@@ -99,15 +99,22 @@ class JobManager:
         before = self.store.get(job_id)
         self.store.set_enabled(job_id, False)
         missed = getattr(before, "next_run_at", "") or ""
-        self.windows.db.audit("system", "job:pause", f"{job_id} next_run_at={missed}")
+        extra = (f" reason={reason[:120]}" if reason else "")
+        self.windows.db.audit(actor or "system", "job:pause",
+                              f"{job_id} next_run_at={missed}{extra}")
         return "paused"
 
-    def resume(self, job_id: str) -> str:
+    def resume(self, job_id: str, *, actor: str = "system", reason: str = "") -> str:
         self.store.set_enabled(job_id, True)
         after = self.store.get(job_id)
+        if not after.enabled:
+            self.windows.db.audit(actor or "system", "job:resume",
+                                  f"{job_id} expired_once (not re-armed)")
+            return "expired_once"
+        extra = (f" reason={reason[:120]}" if reason else "")
         self.windows.db.audit(
-            "system", "job:resume",
-            f"{job_id} next_run_at={getattr(after, 'next_run_at', '') or ''}")
+            actor or "system", "job:resume",
+            f"{job_id} next_run_at={getattr(after, 'next_run_at', '') or ''}{extra}")
         return "resumed"
 
     def remove(self, job_id: str) -> str:

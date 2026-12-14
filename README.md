@@ -136,6 +136,21 @@ git remote set-url origin https://github.com/DataBaseC/DogBuddyCn.git   # 仅当
 
 `manage.py start|stop|status|logs|backup|restore` 负责进程与运维自查。
 
+### 本地桌面 Harness（推荐个人使用）
+
+同一套代码既是服务器控制台，也是本地桌面 Harness：
+
+```bash
+python manage.py desktop          # 启动本地服务 + 用 Edge/Chrome 独立窗口打开
+python manage.py desktop --no-browser
+python manage.py desktop --server http://<server>:9999   # 桌面窗口连远程
+```
+
+Windows 也可双击 `start-desktop.cmd`。本地模式自动开启工作区选择器与终端
+（仅 loopback / desktop；远程服务器默认关闭）；前端含 7 区域导航、命令面板
+（`Ctrl/⌘+K`）、通知中心、对话上下文面板、PWA manifest/service worker。
+详细说明见 [docs/DESKTOP.md](docs/DESKTOP.md)。
+
 ### Windows 安装（能跑版）
 
 Windows 上不装服务，直接以普通进程运行（Python 3.11+）：
@@ -144,12 +159,14 @@ Windows 上不装服务，直接以普通进程运行（Python 3.11+）：
 cd dogbuddy
 powershell -ExecutionPolicy Bypass -File .\install.ps1   # venv + 依赖 + 数据目录
 notepad $env:LOCALAPPDATA\dogbuddy\config.yaml        # 填 LLM key/base_url/model
-python manage.py start                                    # 启动（后台进程）
+python manage.py desktop                                  # 启动 + 打开桌面窗口
+python manage.py start                                    # 只启动后台进程
 python manage.py logs                                     # 看日志
 python manage.py status                                   # 自查
 ```
 
-- 数据目录默认 `%LOCALAPPDATA%\dogbuddy`（可用 `DOGBUDDY_DATA_DIR` 覆盖）；PID/输出文件在 `%TEMP%`
+- 数据目录默认 `%LOCALAPPDATA%\dogbuddy`（可在 config 的 `paths.data_dir` 覆盖，或设置 `DOGBUDDY_CONFIG` 指向别的配置）；PID/输出文件在 `%TEMP%`
+- 安装脚本创建的 venv 在 `%LOCALAPPDATA%\dogbuddy\venv`；`manage.py` 会自动 re-exec 到它（也识别仓库 `.venv` / `DOGBUDDY_VENV`），所以 `python manage.py ...` 不会因系统 Python 缺依赖而失败
 - 命令行能力跨平台自适应：shell 工具超时杀进程树（Windows 用 `taskkill /F /T`）、
   `manage.py stop/logs` 不依赖 POSIX 命令
 - 危险命令黑名单含 Windows 项（`format`/`diskpart`/`bcdedit`/删盘根/注册表关键项/系统进程等），

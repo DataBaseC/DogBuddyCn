@@ -14,13 +14,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..db import _now_iso, new_id
+from ..redact import redact_obj, redact_text
 
 
 def _json(value: Any) -> str:
     try:
-        return json.dumps(value, ensure_ascii=False)
+        # 触发器/Outbox/决策/队列元数据都可能携带用户原文 —— 统一脱敏。
+        return json.dumps(redact_obj(value), ensure_ascii=False)
     except Exception:  # noqa: BLE001
-        return json.dumps(str(value), ensure_ascii=False)
+        return json.dumps(redact_text(str(value)), ensure_ascii=False)
 
 
 def _loads(value: Any, default: Any) -> Any:
@@ -113,7 +115,8 @@ class KernelStore:
                 "project_id,window_id,current_run_id,created_by,created_at,"
                 "updated_at,origin,review_required,review_status) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (wid, thread_id, title[:200], description[:4000], "open",
+                (wid, thread_id, redact_text(title)[:200],
+                 redact_text(description)[:4000], "open",
                  project_id, window_id, "", created_by, now, now,
                  origin[:20], 1 if review_required else 0, ""))
             self._conn.commit()
@@ -417,7 +420,8 @@ class KernelStore:
                 "INSERT OR REPLACE INTO task_queue(id,window_id,kind,prompt,job_id,"
                 "urgent,llm_profile,meta_json,priority,dedupe_key,work_item_id,"
                 "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (task.id, task.window_id, task.kind, task.prompt, task.job_id or "",
+                (task.id, task.window_id, task.kind, redact_text(task.prompt),
+                 task.job_id or "",
                  int(bool(task.urgent)), task.llm_profile, _json(task.meta),
                  int(getattr(task, "priority", 0) or 0),
                  getattr(task, "dedupe_key", "") or "",

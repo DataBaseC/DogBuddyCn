@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 def default_data_dir() -> Path:
@@ -84,6 +84,10 @@ class WebConfig(BaseModel):
     port: int = 8100
     auth_token: str = ""
     password: str = ""
+    #: v0.32.0：本地桌面 Harness 的终端/工作区能力。默认只在 loopback 绑定
+    #: 或 `manage.py desktop` 时启用；把服务暴露到公网（host=0.0.0.0）时
+    #: 终端默认关闭。确实需要在公网服务器上开终端可显式设为 true。
+    local_terminal: bool = False
 
 
 class PanelConfig(BaseModel):
@@ -119,6 +123,27 @@ class NotifyConfig(BaseModel):
     channels: list[NotifyChannelConfig] = Field(default_factory=list)  # empty → console only
 
 
+class McpConfig(BaseModel):
+    """External MCP servers (stdio JSON-RPC). DB config keys (`mcp.*`) override YAML."""
+    enabled: bool = False
+    servers: list[dict[str, Any]] = Field(default_factory=list)
+    permissions: dict[str, str] = Field(default_factory=dict)
+    required_scope: str = "system"
+
+
+class HookConfig(BaseModel):
+    """User-configurable event hook (webhook or shell command)."""
+    name: str = ""
+    #: exact event type ("run.finished") or prefix wildcard ("run.*") / "*"
+    event: str = ""
+    type: str = "webhook"            # webhook | command
+    enabled: bool = True
+    url: str = ""
+    command: str = ""
+    timeout_s: float = 10.0
+    cwd: str = ""
+
+
 class UpdateConfig(BaseModel):
     """Self-upgrade defaults (see manage.py update)."""
 
@@ -139,6 +164,14 @@ class KernelConfig(BaseModel):
     #: 允许 Router 接管的 Web 会话；空 = 所有会话（仅 explicit/auto 生效）。
     route_conversations: list[str] = []
 
+    @field_validator("route", mode="before")
+    @classmethod
+    def _route_bool(cls, v: Any) -> Any:
+        # YAML 1.1 parses bare `off` as boolean False; keep `route: off` usable.
+        if isinstance(v, bool):
+            return "explicit" if v else "off"
+        return v
+
 
 class CacheConfig(BaseModel):
     """v0.26.0：缓存请求形状诊断 + 稳定前缀布局。"""
@@ -157,6 +190,13 @@ class ReviewConfig(BaseModel):
     #: reviewer 的 wall-clock 超时；超时取消 reviewer run 并转人工
     timeout_s: float = 1800.0
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _mode_bool(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            return "shadow" if v else "off"
+        return v
+
 
 class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -173,6 +213,8 @@ class AppConfig(BaseModel):
     panel: PanelConfig = Field(default_factory=PanelConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    mcp: McpConfig = Field(default_factory=McpConfig)
+    hooks: list[HookConfig] = Field(default_factory=list)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
 
     # ---- LLM profiles ----
@@ -421,4 +463,3 @@ def save_config(cfg: AppConfig, path: str | Path | None = None) -> Path:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
     return p
-

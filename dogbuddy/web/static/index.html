@@ -3,10 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DogBuddyCn · 控制台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z' fill='%234f8cff'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#0b0f14">
+<meta name="description" content="DogBuddyCn — 多 Agent 数字团队与本地桌面 Harness">
+<meta name="color-scheme" content="dark">
+<title>DogBuddyCn · Harness</title>
+<link rel="icon" href="/assets/icons/favicon-64.png?v=7bb75eb6d9">
+<link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png?v=caee294a89">
+<link rel="manifest" href="/assets/manifest.webmanifest?v=abe73e7a21">
 <link rel="stylesheet" href="/assets/css/base.css?v=5632697b6e">
-<link rel="stylesheet" href="/assets/css/views.css?v=cb26edc126">
+<link rel="stylesheet" href="/assets/css/views.css?v=2d8035f628">
+<link rel="stylesheet" href="/assets/css/harness.css?v=c04656a277">
 </head>
 <body>
 
@@ -56,6 +62,13 @@
   <symbol id="ic-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
   <symbol id="ic-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol>
   <symbol id="ic-arrow-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="ic-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
+  <symbol id="ic-command" viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/></symbol>
+  <symbol id="ic-square" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="ic-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="ic-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/></symbol>
+  <symbol id="ic-wifi" viewBox="0 0 24 24"><path d="M4 9.5a12 12 0 0 1 16 0M7 13a8 8 0 0 1 10 0M10 16.5a3.5 3.5 0 0 1 4 0"/><circle cx="12" cy="20" r=".8"/></symbol>
+  <symbol id="ic-folder-open" viewBox="0 0 24 24"><path d="M3 8V6.5A2 2 0 0 1 5 4.5h3.7l1.6 2H17a2 2 0 0 1 2 2V10"/><path d="M4.2 10h16.2a2 2 0 0 1 1.9 2.6l-1.9 6A2 2 0 0 1 18.5 20H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 1.2-1z"/></symbol>
 </svg>
 
 <!-- ============================ 登录层 ============================ -->
@@ -91,24 +104,37 @@
       <div class="brand-name">DOG<span>BUDDY</span></div>
     </div>
     <nav class="nav" id="nav-main">
+      <!-- v0.32.0：16 个旧视图收敛成 7 个主区域；旧 data-view 仍在 DOM（隐藏），
+           供 wiring 测试、命令面板与子导航使用，深链与 App.go 完全兼容。 -->
       <div class="nav-group-label">工作台</div>
-      <button class="nav-item active" data-view="overview"><svg class="ic"><use href="#ic-grid"/></svg><span>总览</span><i class="nav-ind"></i></button>
-<button class="nav-item" data-view="chat"><svg class="ic"><use href="#ic-chat"/></svg><span>对话</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="windows"><svg class="ic"><use href="#ic-monitor"/></svg><span>工位</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="jobs"><svg class="ic"><use href="#ic-clock"/></svg><span>任务</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="decisions"><svg class="ic"><use href="#ic-alert"/></svg><span>待决</span><span class="badge badge-red hidden" id="nav-decisions-badge"></span><i class="nav-ind"></i></button>
-<button class="nav-item" data-view="reviews"><svg class="ic"><use href="#ic-doc"/></svg><span>审核</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="groups"><svg class="ic"><use href="#ic-layers"/></svg><span>群组</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="capabilities"><svg class="ic"><use href="#ic-zap"/></svg><span>能力</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="projects"><svg class="ic"><use href="#ic-folder"/></svg><span>项目</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="models"><svg class="ic"><use href="#ic-cpu"/></svg><span>模型</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="ledger"><svg class="ic"><use href="#ic-activity"/></svg><span>账本</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="costs"><svg class="ic"><use href="#ic-cpu"/></svg><span>成本</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="operations"><svg class="ic"><use href="#ic-activity"/></svg><span>运营</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="files"><svg class="ic"><use href="#ic-folder"/></svg><span>文件管理器</span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area active" data-area="home" type="button"><svg class="ic"><use href="#ic-grid"/></svg><span>工作台</span><span class="area-badge hidden" data-area-badge="home"></span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area" data-area="team" type="button"><svg class="ic"><use href="#ic-monitor"/></svg><span>工位与团队</span><span class="area-badge hidden" data-area-badge="team"></span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area" data-area="tasks" type="button"><svg class="ic"><use href="#ic-clock"/></svg><span>任务与运行</span><span class="area-badge hidden" data-area-badge="tasks"></span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area" data-area="review" type="button"><svg class="ic"><use href="#ic-shield"/></svg><span>审核与待决</span><span class="area-badge hidden" data-area-badge="review"></span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area" data-area="workspace" type="button"><svg class="ic"><use href="#ic-folder"/></svg><span>文件与终端</span><span class="area-badge hidden" data-area-badge="workspace"></span><i class="nav-ind"></i></button>
+      <button class="nav-item nav-area" data-area="models" type="button"><svg class="ic"><use href="#ic-cpu"/></svg><span>模型与成本</span><span class="area-badge hidden" data-area-badge="models"></span><i class="nav-ind"></i></button>
+      <div class="nav-group-label">当前区域</div>
+      <div class="nav-sub" id="nav-sub"></div>
+      <span class="badge badge-red hidden" id="nav-decisions-badge"></span>
       <div class="nav-group-label">运维</div>
-      <button class="nav-item" data-view="logs"><svg class="ic"><use href="#ic-doc"/></svg><span>日志审计</span><i class="nav-ind"></i></button>
-      <button class="nav-item" data-view="settings"><svg class="ic"><use href="#ic-slider"/></svg><span>设置</span><i class="nav-ind"></i></button>
+      <button class="nav-item" data-view="settings" type="button"><svg class="ic"><use href="#ic-slider"/></svg><span>设置</span><i class="nav-ind"></i></button>
+      <div class="nav-legacy" id="nav-legacy" aria-hidden="true">
+        <button class="nav-item" data-view="overview"></button>
+        <button class="nav-item" data-view="chat"></button>
+        <button class="nav-item" data-view="windows"></button>
+        <button class="nav-item" data-view="jobs"></button>
+        <button class="nav-item" data-view="decisions"></button>
+        <button class="nav-item" data-view="reviews"></button>
+        <button class="nav-item" data-view="groups"></button>
+        <button class="nav-item" data-view="capabilities"></button>
+        <button class="nav-item" data-view="projects"></button>
+        <button class="nav-item" data-view="models"></button>
+        <button class="nav-item" data-view="ledger"></button>
+        <button class="nav-item" data-view="costs"></button>
+        <button class="nav-item" data-view="operations"></button>
+        <button class="nav-item" data-view="files"></button>
+        <button class="nav-item" data-view="logs"></button>
+      </div>
     </nav>
     <div class="side-status card">
       <div class="side-status-row">
@@ -129,13 +155,19 @@
       <button class="icon-btn only-narrow" id="btn-sidebar-toggle" title="导航"><svg class="ic"><use href="#ic-menu"/></svg></button>
       <div class="crumbs"><span class="crumb-root">控制台</span><svg class="ic crumb-sep"><use href="#ic-chevron-r"/></svg><strong id="page-title">总览</strong></div>
       <div class="top-actions">
+        <span class="env-badge" id="env-badge" title="当前运行形态"><span class="dot dot-idle" id="env-dot"></span><span id="env-label">连接中…</span></span>
+        <span class="badge badge-grey hidden mono" id="top-version" title="服务版本"></span>
         <span class="badge badge-amber hidden" id="top-rate">限速等待中</span>
         <!-- P0（v0.10.37）：正在跑的运行（"你在哪跑呢，我咋没看见"） -->
         <span class="badge badge-blue hidden" id="top-runs" title="正在跑的任务（点击查看/取消）">▶ 0 个任务在跑</span>
+        <button class="icon-btn hidden" id="btn-workspace" type="button" title="打开本地工作区"><svg class="ic"><use href="#ic-folder-open"/></svg></button>
+        <button class="icon-btn hidden" id="btn-terminal" type="button" title="本地终端"><svg class="ic"><use href="#ic-terminal"/></svg></button>
+        <button class="icon-btn notif-btn" id="btn-notif" type="button" title="通知中心" aria-label="通知中心"><svg class="ic"><use href="#ic-bell"/></svg><span class="notif-dot hidden" id="notif-count">0</span></button>
+        <button class="icon-btn" id="btn-palette" type="button" title="命令面板 (Ctrl/⌘ + K)" aria-label="命令面板"><svg class="ic"><use href="#ic-command"/></svg></button>
         <div class="searchbox">
           <svg class="ic"><use href="#ic-search"/></svg>
-          <input id="global-search" placeholder="搜索工位 / 任务…" autocomplete="off">
-          <kbd>⌘K</kbd>
+          <input id="global-search" placeholder="搜索 / 跳转 / 命令…" autocomplete="off" aria-label="命令面板">
+          <kbd>Ctrl K</kbd>
         </div>
         <button class="icon-btn" id="btn-refresh" title="刷新当前页 (R)"><svg class="ic"><use href="#ic-refresh"/></svg></button>
         <div class="user-chip" title="当前会话">
@@ -150,6 +182,7 @@
     <main class="content" id="content">
       <!-- 总览 -->
       <section class="view active" id="view-overview">
+        <div id="ov-hero"></div>
         <div id="ov-banner"></div>
         <div class="grid stat-grid" id="ov-stats"></div>
         <div class="grid cols-2">
@@ -285,7 +318,7 @@
             <h2 class="page-title">与管理员的对话</h2>
             <p class="card-sub">只有一个管理员与您对接 · 可以开多个对话（各自独立上下文）· 建工位 / 派任务 / 查进度</p>
           </div>
-          <div class="chat-tools">
+          <div class="chat-toolbar">
             <span class="hint mono" id="chat-model" title="管理员（就是你正在对话的这个 Agent）当前用的模型；在模型管理页点「设为当前」即可更换">模型：—</span>
             <button class="btn btn-soft btn-sm" id="chat-model-go" title="去模型管理页换管理员模型">换模型</button>
             <select class="select select-sm" id="chat-sender" title="选择对话（每个对话一份独立上下文）"></select>
@@ -295,14 +328,19 @@
             <button class="btn btn-soft btn-sm" id="chat-reset"><svg class="ic"><use href="#ic-trash"/></svg>清空</button>
           </div>
         </div>
-        <div class="card chat-card">
-          <!-- 上下文用量（管理员会话挂在合成窗口 admin:<id>，走 /api/admin/chat/usage） -->
-          <div class="ctx-usage" id="chat-usage" data-conv-id=""></div>
-          <div class="chat-log" id="chat-log"></div>
-          <div class="chat-input">
-            <textarea id="chat-text" rows="2" placeholder="例如：每天早上 8 点推进 XX 项目的待办，完成后简要汇报。（Enter 发送，Shift+Enter 换行）"></textarea>
-            <button class="btn btn-primary" id="chat-send"><svg class="ic"><use href="#ic-send"/></svg>发送</button>
+        <div class="chat-layout">
+          <div class="chat-main">
+            <div class="card chat-card">
+              <!-- 上下文用量（管理员会话挂在合成窗口 admin:<id>，走 /api/admin/chat/usage） -->
+              <div class="ctx-usage" id="chat-usage" data-conv-id=""></div>
+              <div class="chat-log" id="chat-log"></div>
+              <div class="chat-input">
+                <textarea id="chat-text" rows="2" placeholder="例如：每天早上 8 点推进 XX 项目的待办，完成后简要汇报。（Enter 发送，Shift+Enter 换行）"></textarea>
+                <button class="btn btn-primary" id="chat-send"><svg class="ic"><use href="#ic-send"/></svg>发送</button>
+              </div>
+            </div>
           </div>
+          <aside class="harness-ctx hidden" id="chat-ctx" aria-label="上下文面板"></aside>
         </div>
       </section>
 
@@ -540,9 +578,11 @@
 <!-- ============================ 覆盖层 ============================ -->
 <div id="modal-root"></div>
 <div id="wizard-root"></div>
-<div id="toast-root" class="toast-root"></div>
+<div id="palette-root"></div>
+<div id="notif-panel" class="notif-panel hidden" role="dialog" aria-label="通知中心"></div>
+<div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
 
 <!-- 页面只加载 bundle：源文件顺序见 tools/bundle-order.json，由 tools/rebuild-bundles.py 拼接 -->
-<script src="/assets/js/index.bundle.js?v=f1af5aaced"></script>
+<script src="/assets/js/index.bundle.js?v=5025e22bc2"></script>
 </body>
 </html>

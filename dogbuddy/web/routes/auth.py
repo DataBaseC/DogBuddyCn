@@ -15,6 +15,15 @@ class LoginIn(BaseModel):
 def router(svc) -> APIRouter:
     r = APIRouter(tags=["auth"])
 
+    @r.get("/auth/status")
+    def auth_status() -> dict:
+        """Public: should the console show a login screen? (local open mode = no)."""
+        web = svc.app_config.web
+        required = bool(web.auth_token or web.password)
+        local = str(web.host or "") in ("127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1")
+        return {"required": required, "initialized": True,
+                "mode": "local" if local else "server"}
+
     @r.post("/auth/login")
     def login(body: LoginIn) -> dict:
         web = svc.app_config.web

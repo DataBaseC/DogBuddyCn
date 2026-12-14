@@ -33,12 +33,20 @@ foreach ($d in @("", "memory", "memory\windows", "logs", "checkpoints", "workspa
 $cfg = Join-Path $DataDir "config.yaml"
 if (!(Test-Path $cfg)) {
     Copy-Item (Join-Path $RepoDir "config.example.yaml") $cfg
+    # The example carries Linux paths; on Windows leave paths empty so the
+    # platform default (%LOCALAPPDATA%\dogbuddy) + local terminal are used.
+    $raw = Get-Content $cfg -Raw -Encoding UTF8
+    $raw = $raw -replace '(?m)^(\s*data_dir:\s*).*$', '${1}""'
+    $raw = $raw -replace '(?m)^(\s*workspaces_dir:\s*).*$', '${1}""'
+    $raw = $raw -replace '(?m)^(\s*local_terminal:\s*).*$', '${1}true'
+    Set-Content $cfg -Value $raw -Encoding UTF8
     Write-Host "-- starter config written to $cfg (no need to edit now)"
 }
 
 Write-Host "== done =="
 Write-Host "Next steps:"
-Write-Host "  1. start:  python $RepoDir\manage.py start"
+Write-Host "  1. desktop: python $RepoDir\manage.py desktop   (start + app window)"
+Write-Host "     or start: python $RepoDir\manage.py start"
 Write-Host "  2. open the console http://localhost:8100 — the setup wizard guides you"
 Write-Host "     through the LLM config (base_url + api_key; the model list is fetched"
 Write-Host "     automatically). No config editing needed."

@@ -247,3 +247,47 @@ def test_主管角色在控制台可选():
     assert "owner_supervisor_id" in projects and "prj-f-sup" in projects, \
         "项目表单必须有『指定主管』字段（原来只能手工 PATCH）"
 
+
+def test_no_wrong_global_aliases():
+    """`global.U` / `global.A` 写错会静默失效（运行台账/审核页整页空白）。"""
+    bad = []
+    for p in _js_sources():
+        for i, line in enumerate(_read(p).splitlines(), 1):
+            if re.search(r"global\.(U|A)\b", line):
+                bad.append(f"{p.name}:{i}: {line.strip()[:80]}")
+    assert not bad, "发现错误别名 global.U/global.A（应为 global.UI/global.API）：\n" + "\n".join(bad)
+
+
+def test_cache_fingerprints_match_normalized_content():
+    """跨平台一致：HTML 里的 ?v= 必须等于文件内容（CRLF 归一后）的 sha256[:10]。
+
+    2026-12-14 实测 Windows 本地指纹 f1af5aaced、Linux/线上实际 9b6cd05ba4；
+    旧测试只查 `?v=` 存在，导致提交的 HTML 指纹与 blob 不一致仍全绿。
+    """
+    if str(REPO / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO / "tools"))
+    import fingerprint  # tools/fingerprint.py
+    mapping = fingerprint.collect_files(STATIC)
+    html = _read(INDEX)
+    checked = 0
+    for m in re.finditer(r'(?:src|href)="(/assets/[^"]+)"', html):
+        url = m.group(1)
+        key = fingerprint._match_key(url, mapping)
+        assert key is not None, f"资源未进入指纹清单：{url}"
+        want = mapping[key]
+        got = re.search(r"[?&]v=([0-9a-f]{10})", url)
+        assert got, f"资源缺 ?v= 指纹：{url}"
+        assert got.group(1) == want, (
+            f"指纹不匹配：{url} → 页面 {got.group(1)}，内容 {want}（请重建 bundle/指纹）")
+        checked += 1
+    assert checked >= 5, f"应校验到至少 5 个静态引用，实际 {checked}"
+
+
+def test_chat_toolbar_is_distinct_from_tool_details():
+    """工具栏与工具卡不能共用 .chat-tools（否则工具栏被套上虚线框/换行）。"""
+    html = _read(INDEX)
+    assert 'class="chat-toolbar"' in html
+    css = _read(STATIC / "css" / "views.css") + _read(STATIC / "css" / "harness.css")
+    assert ".chat-toolbar" in css and ".chat-tools > summary" in css
+    assert re.search(r"\.chat-tools\s*\{[^}]*display:\s*flex", css) is None, \
+        "工具栏样式仍误用 .chat-tools"

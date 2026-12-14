@@ -21,6 +21,7 @@ from ..agents.core.roles import get_role
 from ..agents.core.scope import Scope
 from ..db import _now_iso
 from ..ports import Window
+from ..redact import redact_text
 from ..tools.registry import ToolContext, ToolRegistry
 from ..windows.context import ContextBuilder
 from ..windows.session import WindowSession
@@ -477,10 +478,12 @@ class AdminService:
                 self.bus.emit(Event(type=ADMIN_TOOL, payload={
                     "conversation": sender,
                     "name": str(name),
-                    "args": str(json.dumps(args, ensure_ascii=False))[:600],
+                    # 工具参数/输出也可能带着刚读到的密钥；SSE 是旁路，不经过
+                    # messages 的落库脱敏，所以在这里再过一遍。
+                    "args": redact_text(str(json.dumps(args, ensure_ascii=False)))[:600],
                     "ok": bool(getattr(result, "ok", False)),
                     "pending": bool(getattr(result, "needs_confirm", False)),
-                    "output": str(getattr(result, "output", "") or "")[:1200],
+                    "output": redact_text(str(getattr(result, "output", "") or ""))[:1200],
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }))
             except Exception:  # noqa: BLE001 — 回执坏了不能影响工具结果
@@ -736,4 +739,3 @@ class _AdminGate:
                     False, f"不可逆命令必须人工确认（{reason}）：{cmd[:150]}",
                     needs_confirm=True, irreversible=True)
         return GateDecision(True)
-

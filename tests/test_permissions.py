@@ -68,7 +68,10 @@ def test_auto_forbidden_on_scheduled():
     d = g.check("write_file", "write", {"path": "/etc/x"}, _ctx("AUTO", scheduled=True))
     assert not d.allowed
     assert "unattended" in d.reason
-    ok = g.check("write_file", "write", {"path": "/etc/x"}, _ctx("AUTO", manual=True))
+    # v0.32.0：AUTO 放宽 shell，但文件写入仍不得越过工作区（API 误设 AUTO 也不能任意写）。
+    outside = g.check("write_file", "write", {"path": "/etc/x"}, _ctx("AUTO", manual=True))
+    assert not outside.allowed and "outside workspace" in outside.reason
+    ok = g.check("write_file", "write", {"path": "src/a.py"}, _ctx("AUTO", manual=True))
     assert ok.allowed
 
 

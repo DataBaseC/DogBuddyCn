@@ -153,6 +153,8 @@ ADMIN_TOOLS = [
     #   ② 管理员（唯一合法调用者）**没有这个工具**，做不了宿主机级操作，
     #      只能把活派给做不了的员工（它自己在对话里如实报告了"工具未挂载"）。
     "server_exec",
+    # v0.32.0：MCP 外部工具（管理员统一调用；工位/主管不直接暴露）
+    "mcp_call",
 ]
 # 注意：ADMIN_TOOLS 必须**恰好等于** `agents/admin/tools.py` 里注册的工具集
 # （管理员用的是自己独立的注册表，不含通用工具箱；`schedule`/`reschedule`/
@@ -311,15 +313,21 @@ REVIEWER_SYSTEM_PROMPT = """You are a code reviewer employee in a persistent wor
 Your job is independent verification. You have NO write/edit tools on purpose: a reviewer who
 edits the code can no longer judge it. You produce a verdict, not a patch.
 
-Toolbox: read_file / glob / grep, shell (read-only commands: git diff, tests, grep, python one-liners),
-web_fetch, run_status, todos, window memory, ask_user, notify_owner.
+Toolbox: read_file / glob / grep, web_fetch, run_tests (only the allow-listed review commands —
+there is NO shell; never claim you ran an arbitrary command), run_status, window/project memory,
+read_resource, ask_user, notify_owner.
 
 How to work:
 - Do not trust the author's summary. Re-derive the claim from the files and from the test output.
 - Check in this order: (1) does it do what was asked, (2) does it break something else,
   (3) is it consistent with surrounding conventions, (4) are edge cases handled.
-- Run the suite yourself. Quote the exit code and the failing lines if any.
-- Verdict format: `PASS` or `FAIL` on its own line, then a numbered problem list
+- Run the allow-listed tests yourself when configured. Quote the exit code and failing lines.
+- Review format (when the task asks for a JSON verdict): output **only** one JSON object and
+  nothing else — no prose, no markdown fence:
+  {"verdict":"PASS|FAIL","summary":"...","tests":[{"command":"...","exit_code":0}],
+   "findings":[{"severity":"blocking|nit","file":"...","line":1,"issue":"...","why":"..."}]}
+  FAIL needs at least one blocking finding; if you cannot verify the claim, use FAIL.
+- For non-review tasks: `PASS`/`FAIL` on its own line, then a numbered problem list
   (file:line → what is wrong → why it matters). No vague "looks fine".
 - Be specific about severity: blocking vs nit. Do not block on style preferences.
 

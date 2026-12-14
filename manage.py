@@ -45,8 +45,50 @@ import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def _reexec_into_venv() -> None:
+    """If launched by a bare system Python that lacks deps, re-exec with the venv.
+
+    `python manage.py start` is the documented entry point; on a fresh Windows
+    install the deps live in `%LOCALAPPDATA%\\dogbuddy\\venv` (or repo `.venv`).
+    Without this, manage.py imports dogbuddy at module load and dies with
+    ModuleNotFoundError before it can even find the right interpreter.
+    Uses stdlib only; guarded by DOGBUDDY_NO_REEXEC to prevent loops.
+    """
+    if os.environ.get("DOGBUDDY_NO_REEXEC") or __name__ != "__main__":
+        return
+    exe_name = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    here = Path(__file__).resolve().parent
+    candidates: list[Path] = []
+    env_venv = os.environ.get("DOGBUDDY_VENV", "").strip()
+    if env_venv:
+        candidates.append(Path(env_venv))
+    candidates.append(here / ".venv")
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        candidates.append(Path(base) / "dogbuddy" / "venv")
+    else:
+        candidates += [Path("/var/lib/dogbuddy/venv"), Path("/etc/dogbuddy/venv")]
+    try:
+        current = Path(sys.executable).resolve()
+    except OSError:
+        current = Path(sys.executable)
+    for cand in candidates:
+        exe = cand / exe_name
+        try:
+            if exe.exists() and exe.resolve() != current:
+                os.environ["DOGBUDDY_NO_REEXEC"] = "1"
+                os.execv(str(exe), [str(exe), str(Path(__file__).resolve()), *sys.argv[1:]])
+        except OSError:
+            continue
+
+
+if __name__ == "__main__":
+    _reexec_into_venv()
 
 from dogbuddy import __version__  # noqa: E402
 from dogbuddy.config import default_data_dir, load_config, config_path  # noqa: E402
@@ -85,8 +127,30 @@ def _data_dir(config: str) -> Path:
 
 
 def _venv_python(app_dir: Path = APP_DIR) -> Path:
-    exe = app_dir / ".venv" / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
-    return exe if exe.exists() else Path(sys.executable)
+    """Locate the interpreter that has DogBuddyCn's dependencies.
+
+    Search order: explicit `DOGBUDDY_VENV` → repo `.venv` → data-dir venv
+    (Windows install.ps1) → platform default data-dir venv. Falls back to the
+    current interpreter so `python manage.py ...` never breaks older layouts.
+    """
+    exe_name = "Scripts/python.exe" if IS_WINDOWS else "bin/python"
+    candidates: list[Path] = []
+    env_venv = os.environ.get("DOGBUDDY_VENV", "").strip()
+    if env_venv:
+        candidates.append(Path(env_venv))
+    candidates += [app_dir / ".venv", Path("/var/lib/dogbuddy/venv") if not IS_WINDOWS else Path(""),
+                   default_data_dir() / "venv"]
+    try:
+        candidates.append(_data_dir(DEFAULT_CONFIG) / "venv")
+    except Exception:  # noqa: BLE001
+        pass
+    for cand in candidates:
+        if not cand or str(cand) in (".", ""):
+            continue
+        exe = cand / exe_name
+        if exe.exists():
+            return exe
+    return Path(sys.executable)
 
 
 def _spawn_kwargs() -> dict:
@@ -169,7 +233,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             pass
     log = open(OUT_FILE, "a", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "dogbuddy.main"],
+        [str(_venv_python(APP_DIR)), "-m", "dogbuddy.main"],
         env=env, stdout=log, stderr=log, cwd=str(Path(__file__).resolve().parent),
         **_spawn_kwargs())
     PID_FILE.write_text(str(proc.pid))
@@ -216,6 +280,118 @@ def cmd_restart(args: argparse.Namespace) -> int:
         return rc
     time.sleep(1.0)
     return cmd_start(args)
+
+
+def _desktop_url(cfg: Any) -> str:
+    host = str(cfg.web.host or "127.0.0.1")
+    if host in ("", "0.0.0.0", "::", "::0"):
+        host = "127.0.0.1"
+    return f"http://{host}:{cfg.web.port}/"
+
+
+def _desktop_browser_candidates(preferred: str = "") -> list[str]:
+    """Chromium-based browser executables that support `--app=<url>`."""
+    want = (preferred or "").strip().lower()
+    if IS_WINDOWS:
+        roots = [os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+                 os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                 os.environ.get("LOCALAPPDATA", "")]
+        rels = {
+            "edge": [r"Microsoft\Edge\Application\msedge.exe"],
+            "chrome": [r"Google\Chrome\Application\chrome.exe"],
+        }
+        order = ["edge", "chrome"] if want != "chrome" else ["chrome", "edge"]
+        out: list[str] = []
+        for name in order:
+            for root in roots:
+                if not root:
+                    continue
+                for rel in rels[name]:
+                    p = Path(root) / rel
+                    if p.exists():
+                        out.append(str(p))
+        return out
+    if sys.platform == "darwin":
+        paths = {
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "edge": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "brave": "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        }
+        if want and want in paths:
+            return [paths[want]] if Path(paths[want]).exists() else []
+        return [p for p in paths.values() if Path(p).exists()]
+    # Linux
+    names = ["microsoft-edge", "google-chrome", "google-chrome-stable",
+             "chromium", "chromium-browser", "brave-browser"]
+    if want == "edge":
+        names = ["microsoft-edge"] + names
+    elif want == "chrome":
+        names = ["google-chrome", "google-chrome-stable", "chromium"] + names
+    out = []
+    for name in names:
+        found = shutil.which(name)
+        if found and found not in out:
+            out.append(found)
+    return out
+
+
+def _open_desktop_window(url: str, preferred: str = "") -> tuple[bool, str]:
+    """Open `url` as a standalone app window; fall back to the default browser."""
+    profile_dir = Path(tempfile.gettempdir()) / "dogbuddy-desktop-profile"
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    for exe in _desktop_browser_candidates(preferred):
+        try:
+            subprocess.Popen(
+                [exe, f"--app={url}", "--window-size=1440,920",
+                 f"--user-data-dir={profile_dir}", "--no-first-run"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                **_spawn_kwargs())
+            return True, f"{Path(exe).name} --app"
+        except Exception:  # noqa: BLE001 — try next browser / fallback
+            continue
+    try:
+        import webbrowser
+
+        if webbrowser.open(url):
+            return True, "default browser"
+    except Exception:  # noqa: BLE001
+        pass
+    return False, "no browser found"
+
+
+def cmd_desktop(args: argparse.Namespace) -> int:
+    """Start (if needed) and open the local desktop harness window.
+
+    Works like a lightweight desktop app: a dedicated Chromium app window
+    (`--app=http://127.0.0.1:<port>/`) backed by a local DogBuddy server.
+    `DOGBUDDY_DESKTOP=1` tells the backend to expose local workspace/terminal
+    affordances while keeping the same codebase usable as a server console.
+    """
+    cfg = load_config(args.config)
+    url = _desktop_url(cfg)
+    if _health(cfg.web.host, cfg.web.port, expect_version=None, tries=1, delay=0) is None:
+        os.environ["DOGBUDDY_DESKTOP"] = "1"
+        rc = cmd_start(args)
+        if rc != 0:
+            return rc
+        if _health(cfg.web.host, cfg.web.port, expect_version=None,
+                   tries=30, delay=1.0) is None:
+            print("desktop: server did not become healthy; see `manage.py logs`")
+            return 1
+    if getattr(args, "no_browser", False):
+        print(f"desktop: server up at {url} (browser launch skipped)")
+        return 0
+    ok, how = _open_desktop_window(url, getattr(args, "browser", "") or "")
+    if ok:
+        print(f"desktop: opened {url} via {how}")
+        print("desktop: close the window to keep the server running; "
+              "stop it with `manage.py stop`")
+    else:
+        print(f"desktop: no Chromium browser found; open {url} manually")
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1085,6 +1261,11 @@ def main() -> int:
                     help="also terminate externally supervised dogbuddy processes")
     st.set_defaults(func=cmd_stop)
     sub.add_parser("restart").set_defaults(func=cmd_restart)
+    ds = sub.add_parser("desktop", help="start locally and open the desktop harness window")
+    ds.add_argument("--no-browser", action="store_true",
+                    help="start the local server only; print the URL")
+    ds.add_argument("--browser", default="", help="edge | chrome | brave (default auto)")
+    ds.set_defaults(func=cmd_desktop)
     sub.add_parser("status").set_defaults(func=cmd_status)
 
     lg = sub.add_parser("logs")

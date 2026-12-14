@@ -367,7 +367,7 @@
           if (global.App && App.refreshStatus) App.refreshStatus();
           Settings.data = Settings.data || {};
           if (st && st.llm_configured !== undefined && global.DogBuddyViews.Overview) {
-            global.DogBuddyViews.Overview.showBanner(st.llm_configured === false);
+            global.DogBuddyViews.Overview.showBanner(st.llm_configured !== false);
           }
         }).catch(function () { /* 忽略 */ });
       }).catch(function (e) {

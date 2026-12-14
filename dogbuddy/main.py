@@ -32,6 +32,8 @@ from .gateway.router import Router
 from .llm.profile_registry import LLMProfileRegistry
 from .memory.service import MemoryService
 from .notify.base import build_notifiers
+from .hooks import HookManager
+from .redact import install_log_redaction, register_secrets
 from .services.admin_service import AdminService
 from .services.config_service import ConfigService
 from .services.file_service import FileService
@@ -92,6 +94,8 @@ class DogBuddyApp:
 
     def __init__(self, config: AppConfig):
         self.config = config
+        # v0.32.0：先登记密钥，之后所有消息/审计/日志落盘都自动脱敏。
+        register_secrets(config=config)
         self._rate_limit = {"waiting": False, "attempt": 0, "window_id": ""}
         # T8.8：最近一次限速严重度/等待时长（UI 徽标 + 项目迭代降速都用它）
         self._rate_limit_severity = ""
@@ -227,6 +231,10 @@ class DogBuddyApp:
             db=self.db,
             max_rework=int(getattr(config.review, "max_rework", 1) or 0),
             timeout_s=float(getattr(config.review, "timeout_s", 1800) or 0))
+        # v0.32.0：用户可配置事件钩子（webhook / command）；无配置时零开销。
+        self.hooks = HookManager(bus=self.bus,
+                                 hooks=list(getattr(config, "hooks", []) or []),
+                                 db=self.db, config=config)
         # 启动清理：上个进程遗留的 running/paused 标成 interrupted
         # （否则重启/自升级后界面上会挂着永远"运行中"的僵尸行）
         interrupted = 0
@@ -270,6 +278,8 @@ class DogBuddyApp:
             sessions=self.sessions, workspaces=self.workspaces, memory=self.memory,
             config=self.config_svc, bus=self.bus, models=self.models, groups=self.groups,
             panel=self.panel, runs=self.runs,
+            # v0.32.0：管理员循环也用统一预算（此前硬编码 20，自检/长对话撞上限）。
+            max_iterations=max(20, int(getattr(config, "max_iterations", 60) or 60)),
             # v0.10.50（方案B）：server_exec 的人工确认走待决队列
             decisions=self.decisions,
             # v0.11.0：管理员对话的每次 LLM 调用也进成本账
@@ -361,6 +371,7 @@ class DogBuddyApp:
             watchdog=self.watchdog,
             # v0.24.0：Review Shadow（/healthz.review）
             review=self.review,
+            hooks=self.hooks,
             rate_limit_status=lambda: dict(self._rate_limit),
             on_startup=self.start, on_shutdown=self.stop,
             persist_config=self.persist_config)
@@ -395,6 +406,9 @@ class DogBuddyApp:
         except OSError as e:
             logging.getLogger("dogbuddy").warning(
                 "日志目录不可写（%s），仅输出到 stderr：%s", self.config.logs_dir, e)
+        # v0.32.0：日志里也不能出现密钥/长期 token（SSE ticket 已替代 query token，
+        # 但旧客户端/第三方查询参数仍可能把凭据带进访问日志）。
+        install_log_redaction()
 
     def _build_panel(self):
         from .external.panel_client import build_panel_client
@@ -409,6 +423,9 @@ class DogBuddyApp:
         change survives a restart and takes effect without one.
         """
         path = save_config(self.config)
+        # 配置改了密钥 → 脱敏集合同步刷新（否则新密钥在旧集合之外，日志会漏）。
+        register_secrets(config=self.config)
+        install_log_redaction()
         try:
             self.profiles.invalidate()
         except Exception:  # noqa: BLE001 - cache invalidation must never break a save
@@ -458,10 +475,22 @@ class DogBuddyApp:
 
     def _mcp_config_get(self, key: str, default: Any = None) -> Any:
         """Deferred config read — config_svc is wired later in __init__."""
+        sentinel = object()
         try:
-            return self.config_svc.get(key, default)
+            val = self.config_svc.get(key, sentinel)
+            if val is not sentinel:
+                return val
         except AttributeError:
-            return default
+            pass
+        # Fall back to YAML `mcp:` section so a plain config file works without DB keys.
+        try:
+            attr = key.split(".", 1)[1] if key.startswith("mcp.") else key
+            mcp = getattr(self.config, "mcp", None)
+            if mcp is not None and hasattr(mcp, attr):
+                return getattr(mcp, attr)
+        except Exception:  # noqa: BLE001
+            pass
+        return default
 
     def _notify_admin_up(self, text: str, level: str = "info") -> None:
         """T9.4 退化路径：无主管时员工上报直连管理员。
@@ -712,6 +741,8 @@ class DogBuddyApp:
 
     # ------------------------------------------------------------- lifecycle
     async def start(self) -> None:
+        # uvicorn 在 app.start() 之前配置自己的 logger；这里再挂一次脱敏过滤器。
+        install_log_redaction()
         if self._started:
             return
         self._started = True
@@ -751,9 +782,13 @@ class DogBuddyApp:
         await self.windows.start()
         # v0.24.0：先订阅 run.finished，再启动 EventBus（Outbox replay 也不漏）
         self.review.start()
+        self.hooks.start()
         self._tasks.append(asyncio.get_event_loop().create_task(self.bus.start()))
         # v0.20.0：只读 Watchdog（有进展就刷新，卡住只告警）
         self._tasks.append(asyncio.get_event_loop().create_task(self.watchdog.run_loop()))
+        # v0.32.0：运行台账自愈（只收“租约过期且不在内存活跃集”的账面僵尸行；
+        # 不杀任何正在跑的任务；长 LLM 调用仍在 `_active` 里，不会被误伤）。
+        self._tasks.append(asyncio.get_event_loop().create_task(self._reap_runs_loop()))
         self._tasks.append(asyncio.get_event_loop().create_task(self.scheduler.run_loop()))
         self._tasks.append(asyncio.get_event_loop().create_task(self.iteration_exec.run_loop()))
         # v0.14.0：只收尾"在跑"的运营回合，不会自己发起新回合（不偷花钱）
@@ -766,6 +801,14 @@ class DogBuddyApp:
             self._tasks.append(asyncio.get_event_loop().create_task(self.router.run()))
         logger.info("DogBuddyCn %s started (web on %s:%s)", __version__,
                     self.config.web.host, self.config.web.port)
+
+    async def _reap_runs_loop(self) -> None:
+        while True:
+            try:
+                self.runs.reap_stale()
+            except Exception:  # noqa: BLE001 — 自愈失败不能拖垮主进程
+                logger.warning("run reaper failed", exc_info=True)
+            await asyncio.sleep(60)
 
     #: 关停时每一步的最长等待（秒）。**必须有界**：
     #: 线上实测（2026-10-15）SIGTERM 之后进程卡住不退，于是端口一直被旧进程占着，
@@ -789,6 +832,7 @@ class DogBuddyApp:
             return
         self._started = False
         self.scheduler.stop()
+        await self._shutdown_step(self.hooks.close(), "hooks.close")
         await self._shutdown_step(self.windows.stop(), "windows.stop")
         # v0.19.0：先让 EventBus drain 终态/汇报事件，再取消后台任务。
         await self._shutdown_step(self.bus.stop(), "bus.stop")

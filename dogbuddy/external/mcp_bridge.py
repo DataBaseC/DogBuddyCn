@@ -147,6 +147,14 @@ class McpBridge:
     def started(self) -> bool:
         return self._started
 
+    def health(self) -> dict[str, Any]:
+        """Small status for /healthz + console (never exposes env values)."""
+        return {"enabled": bool(self._cfg("mcp.enabled", False)),
+                "started": self._started,
+                "servers": len(self._clients),
+                "tools": len(self._tools),
+                "scope": self._scope_for()}
+
     def register_into(self, registry: Any) -> int:
         """Add every bridged tool to an internal ToolRegistry (per window)."""
         n = 0

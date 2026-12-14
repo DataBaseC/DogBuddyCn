@@ -75,6 +75,43 @@ def test_重启后遗留的运行标成_interrupted(tmp_path):
     db.close()
 
 
+def test_父运行结束会收掉未收尾的子运行(tmp_path):
+    """即使某个 runner 再漏收尾，父 run 终态时也不能留下活着的子 run。"""
+    db, wm, reg, w = _stack(tmp_path)
+    parent = reg.start(kind="group", window_id=w.id)
+    child = reg.start(kind="group_step", parent_run_id=parent.id, window_id=w.id)
+    assert reg.summary()["total_live"] == 2
+    reg.finish(parent.id, "done", summary="父完成")
+    child_row = reg.get(child.id)
+    assert child_row is not None and child_row.status == "interrupted", child_row
+    assert "自动对账" in child_row.summary
+    assert reg.summary()["total_live"] == 0
+    db.close()
+
+
+def test_租约过期的账面僵尸行会被自愈_但活跃集内的不动(tmp_path):
+    db, wm, reg, w = _stack(tmp_path)
+    leaked = reg.start(kind="group_step", window_id=w.id)
+    # 模拟“内存里已经没有了”（例如进程内漏收尾 / 新进程），租约也已过期
+    db._conn.execute("UPDATE runs SET lease_until='2020-01-01T00:00:00+00:00' WHERE id=?",
+                     (leaked.id,))
+    db._conn.commit()
+    reg._active.pop(leaked.id, None)
+    n = reg.reap_stale()
+    assert n == 1
+    assert reg.get(leaked.id).status == "interrupted"
+    assert reg.get(leaked.id).error_code == "lease_expired"
+
+    # 仍在内存活跃集里的运行即使租约过期也不该被账面自愈误伤
+    live = reg.start(kind="manual", window_id=w.id)
+    db._conn.execute("UPDATE runs SET lease_until='2020-01-01T00:00:00+00:00' WHERE id=?",
+                     (live.id,))
+    db._conn.commit()
+    assert reg.reap_stale() == 0
+    assert reg.get(live.id).status == "running"
+    db.close()
+
+
 # ------------------------------------------------------------ 取消
 def test_取消排队中的运行会从队列拿掉(tmp_path):
     db, wm, reg, w = _stack(tmp_path)

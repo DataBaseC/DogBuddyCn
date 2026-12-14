@@ -91,11 +91,13 @@ def router(svc, auth_deps) -> APIRouter:
 
     @r.post("/jobs/{job_id}/pause", dependencies=auth_deps)
     def pause(job_id: str) -> dict:
-        return {"result": svc.jobs.pause(job_id)}
+        return {"result": svc.jobs.pause(job_id, actor="web",
+                                         reason="console toggle")}
 
     @r.post("/jobs/{job_id}/resume", dependencies=auth_deps)
     def resume(job_id: str) -> dict:
-        return {"result": svc.jobs.resume(job_id)}
+        return {"result": svc.jobs.resume(job_id, actor="web",
+                                          reason="console toggle")}
 
     @r.post("/jobs/{job_id}/run_now", dependencies=auth_deps)
     async def run_now(job_id: str) -> dict:

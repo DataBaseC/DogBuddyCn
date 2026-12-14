@@ -152,7 +152,11 @@
 
   function bubble(m) {
     var role = m.role === 'user' ? 'user' : (m.role === 'assistant' ? 'bot' : 'tool');
-    var who = role === 'user' ? '我' : (role === 'assistant' ? '管理员' : m.role);
+    // v0.32.0：role 已被映射成 bot，再比较 'assistant' 永远不成立（线上显示英文）。
+    var rawRole = String(m.role || '');
+    var who = role === 'user' ? '我'
+      : (role === 'bot' ? '管理员'
+        : (rawRole === 'system' ? '系统' : (rawRole === 'tool' ? '工具' : rawRole)));
     var time = U.relTime(m.created_at);
     /* v0.18.0：模型回复常以 \n / \n\n 结尾，逐行转 <br> 后会在气泡底部多出
        一整行空白（owner 反馈“对话框多一行空行”）。先去掉尾部空白，再转行。 */
@@ -407,6 +411,15 @@
       state.messages = (res && res.messages) || [];
       render();
       refreshUsage(state.sender);
+      /* 总览 Hero / 命令面板带来的草稿：进对话页自动填进输入框（不自动发送） */
+      try {
+        var draft = global.sessionStorage.getItem('dogbuddy_chat_draft');
+        if (draft) {
+          global.sessionStorage.removeItem('dogbuddy_chat_draft');
+          var ta = U.$('#chat-text');
+          if (ta) { ta.value = draft; ta.focus(); }
+        }
+      } catch (e) { /* 忽略 */ }
     }).catch(function (e) {
       U.toast('error', '加载对话失败：' + (e && e.message ? e.message : e));
     });
@@ -483,7 +496,8 @@
     var ta = U.$('#chat-text');
     if (ta) {
       ta.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' && !ev.shiftKey) {
+        // 中文输入法选词时按 Enter 不应发送（isComposing / keyCode 229）
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
           ev.preventDefault();
           send();
         }

@@ -21,6 +21,7 @@
     "js/views-costs.js",
     "js/views-operations.js",
     "js/filemanager.js",
+    "js/harness.js",
     "js/app.js"
   ]
 }

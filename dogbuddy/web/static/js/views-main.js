@@ -71,25 +71,43 @@
       var host = document.getElementById('ov-stats');
       if (!host) return;
       var runs = (ov && ov.recent_runs) || [];
-      var ok = 0, total = 0;
-      runs.forEach(function (r) {
-        var k = String(r.status || '').toLowerCase();
-        if (k === 'running') return;
-        total++;
-        if (k === 'ok' || k === 'success' || k === 'succeeded') ok++;
-      });
-      var rate = total ? Math.round(ok / total * 100) : null;
-      var today = 0;
-      var day = U.fmtDate(Date.now());
-      runs.forEach(function (r) { if (U.fmtDate(r.started_at) === day) today++; });
+      var stats = (ov && ov.stats) || {};
+      // 服务端口径优先（v0.32.0）：旧版前端拿最近 10 条运行记录推算
+      // “启用任务数/今日运行/24h 成功率”，线上实测三项全错。
+      var enabledJobs = (stats.enabled_jobs !== undefined)
+        ? stats.enabled_jobs
+        : ((st && st.enabled_jobs !== undefined) ? st.enabled_jobs : (st && st.jobs) || 0);
+      var today = (stats.runs_today !== undefined) ? stats.runs_today : (function () {
+        var n = 0, day = U.fmtDate(Date.now());
+        runs.forEach(function (r) { if (U.fmtDate(r.started_at) === day) n++; });
+        return n;
+      })();
+      var rate = (stats.success_rate_24h !== undefined && stats.success_rate_24h !== null)
+        ? Math.round(Number(stats.success_rate_24h) * 100)
+        : null;
+      var ok = Number(stats.runs_ok_24h || 0);
+      var total = Number(stats.runs_24h || 0);
+      if (rate === null) {
+        ok = 0; total = 0;
+        runs.forEach(function (r) {
+          var k = String(r.status || '').toLowerCase();
+          if (k === 'running') return;
+          total++;
+          if (k === 'ok' || k === 'success' || k === 'succeeded') ok++;
+        });
+        rate = total ? Math.round(ok / total * 100) : null;
+      }
+      var calls = Number(stats.calls_today || 0);
+      var tokens = Number(stats.tokens_today || 0);
 
       var cards = [
         { label: '工位数', value: (st && st.windows) || 0, icon: 'monitor', cls: '', hint: '执行窗口总数' },
-        { label: '启用任务数', value: (st && st.jobs) || 0, icon: 'clock', cls: 'violet', hint: '调度中的任务' },
-        { label: '今日运行次数', value: today, icon: 'activity', cls: 'green', hint: '按最近运行记录统计' },
+        { label: '启用任务数', value: enabledJobs, icon: 'clock', cls: 'violet', hint: '已启用的调度任务（共 ' + ((st && st.jobs) || 0) + ' 个）' },
+        { label: '今日运行次数', value: today, icon: 'activity', cls: 'green',
+          hint: calls ? ('LLM 调用 ' + calls + ' 次 · ' + (tokens >= 1000 ? (tokens / 1000).toFixed(1) + 'k' : tokens) + ' tokens') : 'job_runs 今日计数' },
         {
           label: '24h 成功率', value: rate === null ? '—' : rate, unit: rate === null ? '' : '%',
-          icon: 'zap', cls: 'amber', hint: ok + ' / ' + total + ' 次成功'
+          icon: 'zap', cls: 'amber', hint: total ? (ok + ' / ' + total + ' 次成功（近 24h）') : '近 24h 无终态运行'
         }
       ];
       host.innerHTML = cards.map(function (c) {
@@ -183,7 +201,8 @@
       return Promise.all([A.status(), A.overview()]).then(function (res) {
         var st = res[0], ov = res[1] || {};
         Overview.data = ov;
-        Overview.showBanner(st && st.llm_configured === false);
+        // 注意参数语义是「已配置」：传反了会在已配置时显示“还没配置 LLM”横幅。
+        Overview.showBanner(!!(st && st.llm_configured !== false));
         Overview.renderStats(st, ov);
         Overview.renderWindows(ov.windows);
         Overview.renderJobs(ov.jobs);
@@ -1075,7 +1094,7 @@
           '<span class="hint" id="model-src"></span></div>' +
           '<div class="field"><span class="field-label">模式</span>' +
           '<select class="select" id="mode-input">' +
-          ['BUILD', 'PLAN', 'CHAT', 'REVIEW'].map(function (m) {
+          ['BUILD', 'PLAN', 'AUTO'].map(function (m) {
             return '<option' + (String(w.mode).toUpperCase() === m ? ' selected' : '') + '>' + m + '</option>';
           }).join('') + '</select></div>' +
           '<div class="field"><span class="field-label">LLM 配置套</span>' +
@@ -1172,10 +1191,16 @@
           '<div class="field"><span class="field-label">角色</span>' +
           '<select class="select" id="nw-role">' +
           '<option value="worker_programmer">worker_programmer（程序员）</option>' +
+          '<option value="worker_frontend">worker_frontend（前端工程师）</option>' +
+          '<option value="worker_backend">worker_backend（后端工程师）</option>' +
+          '<option value="worker_tester">worker_tester（测试员 · 只读）</option>' +
+          '<option value="worker_reviewer">worker_reviewer（代码审查员 · 只读）</option>' +
+          '<option value="worker_architect">worker_architect（架构师 · 只读）</option>' +
+          '<option value="worker_chat">worker_chat（聊天员）</option>' +
           '<option value="supervisor">supervisor（主管 · 负责一个/多个项目）</option>' +
           '</select></div>' +
           '<div class="field"><span class="field-label">模式</span>' +
-          '<select class="select" id="nw-mode"><option>BUILD</option><option>PLAN</option><option>CHAT</option><option>REVIEW</option></select>' +
+          '<select class="select" id="nw-mode"><option>BUILD</option><option>PLAN</option><option>AUTO</option></select>' +
           '</div></div>' +
           '<div class="field"><span class="field-label">工作区路径（可选）</span>' +
           '<input class="input" id="nw-ws" placeholder="留空则使用默认工作区"></div>' +

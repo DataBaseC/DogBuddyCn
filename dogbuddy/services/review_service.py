@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from ..events.bus import Event
@@ -69,9 +70,10 @@ class ReviewService:
         return self.mode in ("shadow", "enforce") and self.store is not None
 
     def start(self) -> None:
-        if not self.enabled:
-            return
-        self._recover_orphans()
+        # Always subscribe: even when review.mode=off we still need to close
+        # WorkItem lifecycle (otherwise Router-created items stay `working` forever).
+        if self.enabled:
+            self._recover_orphans()
         if self.bus is not None and not self._subscribed:
             self.bus.subscribe("run.finished", self.on_run_finished)
             self._subscribed = True
@@ -92,43 +94,101 @@ class ReviewService:
                 logger.debug("review recovery item failed", exc_info=True)
 
     async def on_run_finished(self, event: Event) -> None:
-        if not self.enabled:
-            return
         p = dict(event.payload or {})
         if str(p.get("kind") or "") == "review":
-            self._finish_review(p)
+            if self.enabled:
+                self._finish_review(p)
             return
-        self._maybe_request(p)
+        handled = self._maybe_request(p) if self.enabled else False
+        if not handled:
+            # 没有进入 review（mode off / 无需审核 / 非 WorkItem 运行）→ 同步收口。
+            self._sync_work_item(p)
 
-    def _maybe_request(self, p: dict[str, Any]) -> None:
+    def _sync_work_item(self, p: dict[str, Any]) -> None:
+        """Close WorkItems that don't enter the review pipeline.
+
+        v0.32.0：此前只有 review PASS/FAIL/override 会改 WorkItem.status，于是
+        shadow/off/无需审核的任务永远停在 working，`/continue` 还能把已完成
+        任务当 open 续跑。这里按运行终态收口。
+        """
+        wid = str(p.get("work_item_id") or "")
+        if not wid or str(p.get("parent_run_id") or ""):
+            return
+        if str(p.get("kind") or "") == "group_step":
+            return
+        try:
+            wi = self.store.get_work_item(wid)
+            if not wi:
+                return
+            if str(wi.get("status") or "") not in ("open", "working"):
+                return
+            status = str(p.get("status") or "")
+            fields: dict[str, Any] = {}
+            if status in ("done",):
+                fields["status"] = "done"
+            elif status in ("failed", "timeout", "error", "cancelled", "interrupted"):
+                fields["status"] = "failed"
+            elif status == "partial":
+                # 撞上限/部分完成：如实标 waiting_human，避免假装 done。
+                fields["status"] = "waiting_human"
+            if fields:
+                self.store.update_work_item(wid, **fields)
+                self._audit(f"work item synced: {wid} -> {fields['status']} (run {status})")
+                self._emit("work_item.updated", {"work_item_id": wid, **fields,
+                                                 "run_id": p.get("id", "")})
+        except Exception:  # noqa: BLE001 — lifecycle sync must never break event dispatch
+            logger.debug("work item sync failed", exc_info=True)
+
+    def _maybe_request(self, p: dict[str, Any]) -> bool:
         status = str(p.get("status") or "")
         wid = str(p.get("work_item_id") or "")
         if status not in ("done", "partial") or not wid:
-            return
+            return False
         if str(p.get("parent_run_id") or ""):
-            return
+            return False
         if str(p.get("kind") or "") in ("review", "group_step"):
-            return
+            return False
         wi = self.store.get_work_item(wid)
         if not wi or not int(wi.get("review_required") or 0):
-            return
+            return False
         run_id = str(p.get("id") or "")
         req, created = self.store.create_review_request(
             work_item_id=wid, run_id=run_id,
             reviewer_window_id=self.window_id)
         if not created:
-            return
+            return True          # already queued/decided for this run
         self.store.update_work_item(wid, review_status="queued")
         self._audit(f"review requested: {req['id']} run={run_id} wi={wid}")
         self._emit("review.requested", {"review_id": req["id"], "work_item_id": wid,
                                         "run_id": run_id})
         if not self.window_id:
             self._waiting(req["id"], "no reviewer window configured")
-            return
+            return True
         reviewer = self.windows.get(self.window_id) if self.windows else None
         if reviewer is None:
             self._waiting(req["id"], f"reviewer window missing: {self.window_id}")
-            return
+            return True
+        # 审查必须由硬只读的 worker_reviewer 执行，且不是执行者自己；工作区
+        # 必须相同，否则它根本看不到改动（旧实现只检查窗口存在）。
+        role = str(getattr(reviewer, "role", "") or "")
+        worker_wid = str(wi.get("window_id") or "")
+        if role != "worker_reviewer":
+            self._waiting(req["id"], f"reviewer window role={role or '?'} (need worker_reviewer)")
+            return True
+        if worker_wid and str(reviewer.id) == worker_wid:
+            self._waiting(req["id"], "reviewer window is the worker itself (self-review)")
+            return True
+        try:
+            rws = str(Path(self.windows.effective_workspace(reviewer)).resolve())
+            wws = (""
+                   if not worker_wid or self.windows.get(worker_wid) is None
+                   else str(Path(self.windows.effective_workspace(self.windows.get(worker_wid))).resolve()))
+            if wws and rws != wws:
+                self._waiting(req["id"],
+                              f"reviewer workspace differs (reviewer={rws} worker={wws})")
+                return True
+        except Exception:  # noqa: BLE001 — path check failure falls through to run (safer than silently skipping?)
+            logger.debug("review workspace check failed", exc_info=True)
         prompt = self._review_prompt(wi, p)
         try:
             handle = self.windows.dispatch_run(
@@ -139,13 +199,20 @@ class ReviewService:
             logger.warning("review dispatch failed", exc_info=True)
             self.store.update_review_request(
                 req["id"], status="error", summary=f"dispatch failed: {e}")
-            self.store.update_work_item(wid, review_status="error")
-            return
+            fields = {"review_status": "error"}
+            if self.mode == "enforce":
+                fields["status"] = "waiting_human"
+            self.store.update_work_item(wid, **fields)
+            self._emit("review.waiting_human", {"review_id": req["id"],
+                                                "work_item_id": wid,
+                                                "reason": f"dispatch failed: {e}"})
+            return True
         self.store.update_review_request(
             req["id"], status="running", reviewer_run_id=handle.run_id)
         self.store.update_work_item(wid, review_status="running")
         self._arm_timeout(req["id"], handle.run_id)
         self._audit(f"review running: {req['id']} reviewer_run={handle.run_id}")
+        return True
 
     def _arm_timeout(self, review_id: str, reviewer_run_id: str) -> None:
         if self.timeout_s <= 0:
@@ -216,7 +283,9 @@ class ReviewService:
         self.store.add_review_findings(req["id"], findings)
         if self.mode == "shadow":
             # Shadow: only review_status changes; delivery status stays untouched.
-            self.store.update_work_item(req["work_item_id"], review_status=status)
+            # v0.32.0：delivery 不阻断，但 WorkItem 生命周期要收口（done + review_status）。
+            self.store.update_work_item(req["work_item_id"],
+                                        review_status=status, status="done")
         elif verdict == "PASS":
             self.store.update_work_item(req["work_item_id"],
                                         review_status="passed", status="done")
@@ -276,6 +345,11 @@ class ReviewService:
                 fields["status"] = "waiting_human"
             self.store.update_work_item(req["work_item_id"], **fields)
         self._audit(f"review waiting human: {review_id}: {reason}")
+        # 待人工不是日志里的一行字——必须让人看见（ReportService 会写进对话/通道）。
+        self._emit("review.waiting_human",
+                   {"review_id": review_id,
+                    "work_item_id": (req or {}).get("work_item_id", ""),
+                    "reason": reason})
 
     def override(self, review_id: str, *, actor: str = "owner",
                  reason: str = "") -> dict[str, Any]:

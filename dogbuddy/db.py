@@ -23,6 +23,7 @@ logger = logging.getLogger("dogbuddy.db")
 
 from .ports import (AuditEntry, Compaction, Group, GroupMember, Job, JobRun,
                     Message, PendingDecision, Project, Todo, Window)
+from .redact import redact_obj, redact_text
 
 
 def _now_iso() -> str:
@@ -1165,7 +1166,11 @@ class Database:
     def add_message(self, window_id: str, role: str, content: str, tokens: int = 0,
                     meta: dict[str, Any] | None = None, group_id: str = "") -> Message:
         ts = _now_iso()
-        meta = meta or {}
+        # v0.32.0：消息落库前脱敏。2026-12-14 实测：管理员把整份 config.yaml
+        # 注入员工上下文，密钥/网页 token/密码原样写进 messages 并被
+        # `/api/windows/{id}/messages` 原样返回。写入口径统一收口在这里。
+        content = redact_text(content)
+        meta = redact_obj(meta or {})
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO messages(window_id,role,content,tokens,created_at,meta_json,group_id)"
@@ -1259,6 +1264,7 @@ class Database:
     # ----------------------------------------------------------- compactions
     def add_compaction(self, window_id: str, summary: dict[str, Any], replaced_count: int) -> Compaction:
         ts = _now_iso()
+        summary = redact_obj(summary)
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO compactions(window_id,summary_json,replaced_count,created_at) VALUES(?,?,?,?)",
@@ -1407,7 +1413,7 @@ class Database:
         with self._lock:
             self._conn.execute(
                 "UPDATE job_runs SET finished_at=?, status=?, summary=?, log_path=? WHERE id=?",
-                (_now_iso(), status, summary, log_path, run_id))
+                (_now_iso(), status, redact_text(summary), log_path, run_id))
             self._conn.commit()
 
     def sweep_orphan_runs(self, reason: str = "服务重启，任务中断（孤儿清扫）") -> dict[str, int]:
@@ -1729,7 +1735,7 @@ class Database:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit_log(actor,action,detail,created_at) VALUES(?,?,?,?)",
-                (actor, action, detail, _now_iso()))
+                (actor, action, redact_text(detail), _now_iso()))
             self._conn.commit()
 
     # ------------------------------------------------- projects (T7.1, v6)

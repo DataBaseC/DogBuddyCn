@@ -408,7 +408,9 @@ def build_admin_tools(svc: AdminServices) -> list[Any]:
                         return ToolResult.failure(res.get("reason") or "启动失败")
                     return ToolResult.success(
                         f"run_now {args['job_id']}: {res.get('note', '已启动')}")
-                out = getattr(J, verb)(args["job_id"])
+                kwargs = ({"actor": getattr(ctx, "actor", "") or "system"}
+                          if verb in ("pause", "resume") else {})
+                out = getattr(J, verb)(args["job_id"], **kwargs)
                 return ToolResult.success(f"{verb} {args['job_id']}: {out}")
             return fn
         tools.append(FnTool(action, f"{verb} a task (run_now inserts at queue head).",
@@ -451,9 +453,11 @@ def build_admin_tools(svc: AdminServices) -> list[Any]:
     # --------------------------------------------------------------- config
     async def config_get(args: dict, ctx: ToolContext) -> ToolResult:
         need(svc.config, "config")
+        from ...redact import redact_text
         if args.get("key"):
-            return ToolResult.success(f"{args['key']} = {svc.config.get(args['key'])!r}")
-        return ToolResult.success(str(svc.config.dump()))
+            val = redact_text(repr(svc.config.get(args['key'])))
+            return ToolResult.success(f"{args['key']} = {val}")
+        return ToolResult.success(redact_text(str(svc.config.dump())))
 
     tools.append(FnTool("config_get", "Read global config (all or one key).",
         _props(key=_p("string", "config key")), config_get))
@@ -1113,6 +1117,43 @@ def build_admin_tools(svc: AdminServices) -> list[Any]:
     from ...tools.server_exec import ServerExecTool
     tools.append(ServerExecTool())
 
+    # -------------------------------------------- MCP 桥接（v0.32.0）
+    # 之前 MCP bridge 只把工具注册进工位 registry，但角色白名单是静态的 →
+    # 没有任何 agent 能调用（端到端不可达）。管理员通过 mcp_call 统一调用，
+    # 受 system 作用域保护；MCP 工具的 permission/required_scope 仍由 wrapper 约束。
+    async def mcp_call(args: dict, ctx: ToolContext) -> ToolResult:
+        need(W, "windows")
+        bridge = getattr(W, "mcp_bridge", None)
+        if bridge is None or not getattr(bridge, "started", False):
+            return ToolResult.failure(
+                "MCP 未启用：在 config 里设置 mcp.enabled=true 与 mcp.servers 后重启服务")
+        tools = {t.name: t for t in (getattr(bridge, "tools", None) or [])}
+        if not tools:
+            return ToolResult.failure("MCP 已启用但没有发现任何工具（检查 mcp.servers / 重启）")
+        name = str(args.get("tool") or "").strip()
+        if not name:
+            lines = ["可用 MCP 工具："]
+            for n in sorted(tools):
+                t = tools[n]
+                lines.append(f"- {n} [{getattr(t, 'permission', 'read')}] {getattr(t, 'description', '')[:100]}")
+            return ToolResult.success("\n".join(lines), tools=sorted(tools))
+        tool = tools.get(name)
+        if tool is None:
+            return ToolResult.failure(
+                f"没有 MCP 工具 {name}。可用：{', '.join(sorted(tools))}")
+        arguments = args.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = {}
+        return await tool.execute(arguments, ctx)
+
+    tools.append(FnTool("mcp_call",
+        "Call an external MCP tool bridged into DogBuddyCn. Omit `tool` to list available "
+        "MCP tools. MCP tools are external and their permission is conservative (read by "
+        "default; configure mcp.permissions to upgrade). Admin-only (system scope).",
+        _props(tool=_p("string", "MCP tool name (mcp_<server>_<tool>); empty = list tools"),
+               arguments=_p("object", "arguments object for the MCP tool")),
+        mcp_call, "write"))
+
     return tools
 
 
@@ -1126,6 +1167,7 @@ SYSTEM_TOOL_NAMES: frozenset[str] = frozenset({
     "memory_write", "memory_recall",  # 全局记忆（主管只有项目/工位记忆）
     "supervisor_command",             # 管理员→主管 的指令下发（T9.4，主管不能命令自己）
     "server_exec",                    # v0.10.29：宿主机命令（面板 agent API），仅管理员
+    "mcp_call",                       # v0.32.0：外部 MCP 工具（仅管理员，system 作用域）
     # v0.10.37（P0）：启动/查看/取消运行 —— 主管**不给**（它管项目，不负责全局运行台账）
     "group_run", "window_dispatch", "run_list", "run_cancel", "run_status",
     "run_retry",  # v0.10.40：唤醒未完成的运行（异常/重启/限速暂停之后）

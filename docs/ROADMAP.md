@@ -2762,3 +2762,102 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
 - 只读，不增加缓存写入；用于定位“为什么没命中”。
 - 服务器全量 **1058 passed / 2 skipped**。
 
+
+## 76. 可靠性 / 安全 / 桌面 Harness 大修（2026-12-14，`0.32.0`）
+
+针对线上事故与三份独立审计（后端 / 前端 / QA-运维）的整合修复。不升 schema（仍为 30），
+`__version__` 待发布时统一升到 `0.32.0`。
+
+### 76.1 运行台账 / 群组步骤（线上 r-06ddaab1 泄漏）
+
+- `_custom_runners` 提前 return 绕过 runs 终态收尾 → 终态统一移到 `_execute` 的
+  正常/取消/异常三条路径（`_finish_task_run`）；步骤 Run 摘要回退 `AgentResult.content`、
+  回写 iterations/last_tool。
+- `RunRegistry.finish` 幂等；父运行结束时把仍 live 的子运行自动对账为
+  `interrupted`（父 cancelled 则 `cancelled`）并写 `run:orphan_child` 审计。
+- 新增 `RunRegistry.reap_stale()` + 60s 自愈循环：只收「租约过期且不在内存活跃集」
+  的账面僵尸行（不杀正在跑的任务；内存活跃集里的长调用不受影响）。
+- `_run_terminal` 读取 `RunnerResult.meta.stop_reason`：`max_iterations` → `partial`
+  + `max_iterations_reached`（不再谎报 done）；`loop_detected` → failed。
+
+### 76.2 AgentLoop 重复调用熔断（管理员空转 10 次 context_view）
+
+- 同一工具签名 + 同一输出连续达到 `guard_threshold` 次 → 注入 `LOOP-GUARD`；
+  第二次再触发 → 直接 `stop_reason=loop_detected` 收尾（不再烧到 max_iterations）。
+- 新增 `tests/test_loop_repeat_guard.py`。
+
+### 76.3 Router / 人工派单解耦
+
+- 删除 `dispatch_manual` 的全局「Router 接管中」阻断：`route=auto/explicit` 只约束
+  会话入口，管理员 `window_dispatch`、控制台派单、`run_retry` 始终可用。
+- 运行时配置改为 `kernel.route=explicit` + `route_conversations=[]`：`/task` 在所有
+  会话显式生效，普通对话仍走管理员，不再静默 auto 建任务。
+
+### 76.4 Review 可用化
+
+- `ReviewService` 始终订阅 `run.finished`：mode=off / 无需审核时也收口 WorkItem
+  （done/failed/waiting_human），修复「永久 working」与 `/continue` 误恢复。
+- 审查员必须 `role=worker_reviewer`、不是执行者本人、工作区一致，否则 waiting_human。
+- shadow 模式下 WorkItem 也标记 done + review_status；enforce 派发失败转 waiting_human。
+- `REVIEWER_SYSTEM_PROMPT` 与 review prompt 对齐为 JSON-only（移除不存在的 shell）。
+- `review.waiting_human` → ReportService 通知管理员对话；reviewer/rework run 不再被
+  `_report_manual_run` 误报为 JOB_COMPLETED。
+- `run_tests` 跨平台命令解析（Windows 保留反斜杠、剥离成对引号）。
+
+### 76.5 定时任务可信化
+
+- `set_enabled(True)` 以**当前时间**重算下一次运行；过期 once 不重放（保持停用）。
+- `mark_failure` 自动停用写 `job:auto_pause` 审计；once 失败 → `terminal_failed`
+  → 强制触达用户；web/admin pause/resume 记录 actor 与 reason。
+- `/api/overview.jobs[].last_status` 填真实最近运行状态。
+
+### 76.6 安全
+
+- 新增 `dogbuddy/redact.py`：配置密钥收集 + 通用凭据形状（YAML/JSON/query/header/sk-）；
+  DB 消息 / 审计 / job_runs / compaction / kernel JSON / run prompt/summary、
+  admin SSE 工具回执统一脱敏；日志 handler 与 uvicorn 日志挂过滤器。
+- 安全响应头中间件：CSP（script-src 'self'，无 unsafe-eval）、X-Frame-Options DENY、
+  nosniff、Referrer-Policy、Permissions-Policy；API `Cache-Control: no-store`。
+- `/api/auth/status`；open mode（本地无 token）免登录；`/healthz` 增 mode/auth_required/
+  llm_configured/features/mcp/hooks；`/api/overview` 增服务端可信统计（24h 成功率、
+  今日运行、LLM 调用/成本、启用任务数、待决/审核数）。
+- `scripts/scrub_secrets.py`：存量 DB + 日志脱敏（dry-run/--apply、先在线备份）。
+- 线上事故凭据（LLM key / web token / web password）已轮换；旧值作废并清理历史。
+- AUTO 模式写入仍受工作区边界约束；WindowManager 模式枚举严格校验（BUILD/PLAN/AUTO）。
+
+### 76.7 能力补齐
+
+- **MCP 端到端**：新增管理员 `mcp_call` 工具（`ADMIN_TOOLS` + system 作用域），
+  无工具时列出可用 MCP 工具；`McpConfig` 进 YAML，DB config 可覆盖；
+  `/healthz.mcp` 暴露 servers/tools。
+- **Hooks**：`dogbuddy/hooks.py` + `hooks` 配置（webhook / command，`event` 精确或
+  `prefix.*`/`*`，超时、脱敏 payload、审计、子进程 env 过滤）；`/healthz.hooks`。
+- **多模型 profiles**：新增 `cheap` 配置套（模型目录里的 sensenova 免费档）。
+
+### 76.8 前端 Harness 重构
+
+- 16 项导航收敛为 6 大区域 + 设置；旧 16 个 view id / section / TITLES / renderView
+  全保留（子导航 + 命令面板 + `#/view?k=v` 深链 + 浏览器前进后退）。
+- 新增 `harness.js` / `harness.css`：命令面板（Ctrl/⌘+K）、通知中心 + 桌面通知、
+  总览 Hero（目标 → 对话草稿）、对话右侧上下文面板（用量/运行/待决）、
+  本地工作区选择器、本地终端、运行环境菜单与服务器切换、PWA 安装引导。
+- 修复：`views-runs.js` / `views-reviews.js` 误用 `global.U/A`（整页静默失效）；
+  `.chat-tools` 工具栏/工具卡同名冲突（改 `.chat-toolbar`）；assistant 角色标签；
+  中文 IME 回车误发；移动端 390px 横向溢出；总览数字口径；快速开始横幅传参反转。
+- 可访问性：`--tx-3/--tx-4` 提对比度、`:focus-visible`、移动端 44px 触控目标、
+  toast `aria-live`、顶栏移动端收敛。
+- PWA：`manifest.webmanifest` + `sw.js`（根作用域、只缓存静态壳、API 永不缓存）+
+  图标 192/512/maskable/apple-touch；`/sw.js` 带 `Service-Worker-Allowed: /`。
+- 构建：`fingerprint.py` 按 LF 归一后算哈希（Windows/Linux 一致）；bundle/HTML 写回 LF；
+  `audit_ui.py` 新增 `global.U/A` 门禁；`test_frontend_wiring.py` 新增指纹一致性、
+  别名、工具栏/工具卡隔离断言。
+
+### 76.9 部署 / 桌面
+
+- `manage.py desktop`（--no-browser/--browser/--server）：启动本地服务 + `--app` 独立窗口；
+  `manage.py` 启动时自动 re-exec 到 venv；`start-desktop.cmd` / `start-desktop.sh`。
+- 修复 systemd `DOGBUDDY_CONFIG` 与 install.sh 路径不一致；Windows install.ps1 写
+  Windows 默认路径 + local_terminal；README 增桌面/双形态说明与 `docs/DESKTOP.md`。
+- 部署前运行 `scrub_secrets.py` 清理 3923/3657/502 等历史消息与访问日志；
+  轮换 web token/password；恢复巡检任务（修复后的 resume 不再补跑）；创建
+  `baipiao-reviewer`（worker_reviewer / /opt/baipiao / PLAN）并配置 review 测试命令。

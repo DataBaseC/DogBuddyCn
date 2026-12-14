@@ -98,6 +98,8 @@ class ReportService:
             bus.subscribe(ITERATION_STOPPED, self._on_iteration_stopped)
         except ImportError:  # pragma: no cover
             pass
+        # v0.32.0：审核转人工（reviewer 缺失/超时/解析失败/返工耗尽）必须触达人。
+        bus.subscribe("review.waiting_human", self._on_review_waiting)
 
     # -------------------------------------------------------------- handlers
     async def _on_job_completed(self, event: Event) -> None:
@@ -113,7 +115,10 @@ class ReportService:
         wid = str(event.payload.get("window_id") or event.payload.get("job_id") or "")
         self._fail_streak[wid] = self._fail_streak.get(wid, 0) + 1
         streak = self._fail_streak[wid]
-        critical = bool(event.payload.get("auto_paused")) or streak >= self.alert_fail_streak
+        # once 任务失败即终止（不会再自动重试），必须触达人；定时任务连败仍降噪。
+        critical = (bool(event.payload.get("auto_paused"))
+                    or bool(event.payload.get("terminal_failed"))
+                    or streak >= self.alert_fail_streak)
         # 火警（自动暂停 / 连败到阈值）必须触达人——不因逐级收敛而静默
         if critical:
             self._fail_streak[wid] = 0
@@ -249,6 +254,18 @@ class ReportService:
     async def _on_rate_limit(self, event: Event) -> None:
         # visible in UI status; no push spam
         logger.info("rate limit waiting: %s", event.payload)
+
+    async def _on_review_waiting(self, event: Event) -> None:
+        p = event.payload or {}
+        text = (f"👀 审核需要你处理（{p.get('work_item_id') or '任务'}）\n"
+                f"原因：{p.get('reason') or '未说明'}\n"
+                f"审核编号：{p.get('review_id') or '?'} —— 打开「审核」页可人工放行或重试。")
+        self._remember(text)
+        for notifier in self._targets(None):
+            try:
+                await notifier.send(text)
+            except Exception:  # noqa: BLE001
+                logger.exception("notifier %s failed", getattr(notifier, "name", "?"))
 
     # -------------------------------------------------------------- delivery
     async def _deliver(self, event: Event, strategy: str, critical: bool) -> None:

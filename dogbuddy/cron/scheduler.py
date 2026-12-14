@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from ..events.bus import JOB_COMPLETED, JOB_FAILED, JOB_QUIET, RATE_LIMIT_STATUS, Event
-from .jobs import JobStore
+from .jobs import MAX_FAIL_STREAK, JobStore
 
 logger = logging.getLogger("dogbuddy.cron.scheduler")
 
@@ -149,9 +149,18 @@ class CronScheduler:
         else:
             fails, auto_paused = self.store.mark_failure(job)
             self.store.repo.finish_run(run.id, "failed", outcome.summary, outcome.log_path)
+            if auto_paused:
+                try:
+                    self.store.repo.audit("system", "job:auto_pause",
+                                          f"{job.id} fails={fails} "
+                                          f"(>= {MAX_FAIL_STREAK} 连败)")
+                except Exception:  # noqa: BLE001
+                    pass
             self._emit(JOB_FAILED, {"job_id": job.id, "window_id": job.window_id,
                                     "name": job.name, "summary": outcome.summary,
-                                    "fail_count": fails, "auto_paused": auto_paused})
+                                    "fail_count": fails, "auto_paused": auto_paused,
+                                    # 一次性任务失败即终止：必须让用户看到，不能静默。
+                                    "terminal_failed": job.schedule_type == "once"})
         return outcome
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:

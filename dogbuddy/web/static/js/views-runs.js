@@ -12,8 +12,9 @@
  */
 (function (global) {
   'use strict';
-  var U = global.U;
-  var A = global.A;
+  // 导出名是 UI / API（不是 U / A）；写错会让运行台账与取消/重试整页静默失效。
+  var U = global.UI;
+  var A = global.API;
 
   var Runs = {
     active: [],

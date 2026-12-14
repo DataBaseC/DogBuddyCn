@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 from typing import Any
 
@@ -11,6 +12,24 @@ from .registry import ToolContext, ToolResult
 from .shell_ops import _child_env, _kill_process_group, _spawn_kwargs
 
 MAX_OUTPUT = 12000
+
+
+def split_command(cmd: str) -> list[str]:
+    """Split an allow-listed command cross-platform.
+
+    Windows paths (`C:\\Python\\python.exe`) are destroyed by POSIX shlex
+    (`C:Pythonpython.exe`) — a real regression caught by the local-desktop
+    test run. On Windows keep backslashes and strip the quotes around args.
+    """
+    if os.name == "nt":
+        argv = shlex.split(cmd, posix=False)
+        out: list[str] = []
+        for part in argv:
+            if len(part) >= 2 and part[0] == part[-1] and part[0] in ("'", '"'):
+                part = part[1:-1]
+            out.append(part)
+        return out
+    return shlex.split(cmd, posix=True)
 
 
 class RunTestsTool:
@@ -42,7 +61,7 @@ class RunTestsTool:
             return ToolResult.failure(
                 f"测试命令不在白名单：{cmd}；允许：{self.allowed}")
         try:
-            argv = shlex.split(cmd, posix=True)
+            argv = split_command(cmd)
         except ValueError as e:
             return ToolResult.failure(f"测试命令无法解析：{e}")
         if not argv:

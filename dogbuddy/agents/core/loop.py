@@ -159,6 +159,12 @@ class AgentLoop:
         self.guard_threshold = max(1, int(guard_threshold))
         # 调用签名 → 连续失败次数（C2）
         self._fail_streak: dict[str, int] = {}
+        # 同一签名 + 同一输出连续成功次数（v0.32.0）：调用成功不等于有进展。
+        # 线上 2026-12-14 实测：管理员连续 10 次调用 `context_view`（参数、输出
+        # 完全相同）直到 max_iterations；旧熔断只数“连续失败”，永远抓不到。
+        self._ok_streak: dict[str, tuple[int, str]] = {}
+        # 同一签名连续触发“重复成功”熔断的次数；第二次直接停止本轮，避免空转烧 token。
+        self._repeat_guards: dict[str, int] = {}
 
     # ------------------------------------------------------ v0.11.1 预算助手
     @staticmethod
@@ -414,6 +420,15 @@ class AgentLoop:
                     q = tool_result.data.get("question", "")
                     if q:
                         result.pending_questions.append(q)
+                if result.stop_reason == "loop_detected":
+                    break
+            if result.stop_reason == "loop_detected":
+                # 同一个工具 + 同一结果反复调用：模型没有在推进。保留已有内容并
+                # 停止本轮（不是 max_iterations；上层会如实标成 failed/loop_detected）。
+                self.session.append("system", "[重复调用熔断] " + (result.content or ""))
+                logger.warning("agent loop stopped: repeated identical tool result "
+                               "(calls=%d guards=%d)", result.tool_calls, result.loop_guards)
+                break
         else:
             # C4: hitting the ceiling must produce a usable hand-off summary
             result.stop_reason = "max_iterations"
@@ -573,6 +588,29 @@ class AgentLoop:
                 logger.debug("on_tool hook failed", exc_info=True)
         if tool_result.ok:
             self._fail_streak.pop(sig, None)
+            text = tool_result.as_tool_text()
+            digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
+            prev = self._ok_streak.get(sig)
+            count = prev[0] + 1 if prev and prev[1] == digest else 1
+            self._ok_streak[sig] = (count, digest)
+            if count >= self.guard_threshold:
+                self._repeat_guards[sig] = self._repeat_guards.get(sig, 0) + 1
+                result.loop_guards += 1
+                guard_no = self._repeat_guards[sig]
+                msg = (f"[LOOP-GUARD] 同一调用 `{tc.name}` 已连续 {count} 次返回完全相同的"
+                       f"结果。结果已经在上文，不要重复调用；请基于已有信息继续、换参数/"
+                       f"换工具，或直接给出结论。")
+                if guard_no >= 2:
+                    result.stop_reason = "loop_detected"
+                    result.error_code = "loop_detected"
+                    result.error_detail = f"重复调用 {tc.name}（同一参数与输出 {count} 次）"
+                    result.content = (f"检测到重复调用（{tc.name} 连续 {count} 次返回相同结果），"
+                                      f"已停止本轮以避免空转。已有结果已保留在上文，"
+                                      f"下一轮请直接基于结果继续或换策略。")
+                logger.warning("loop guard (repeat-success) tripped: %s x%d (guard #%d)",
+                               tc.name, count, guard_no)
+                return ToolResult.failure(msg, loop_guard=True, tool_name=tc.name,
+                                          repeat_count=count)
         else:
             self._fail_streak[sig] = streak + 1
         return tool_result

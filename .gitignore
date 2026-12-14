@@ -31,6 +31,7 @@ id_rsa*
 # 工具产物 / 临时文件
 node_modules/
 .playwright-cli/
+.pytest_tmp/
 _tmp_*
 *.bak
 *.orig

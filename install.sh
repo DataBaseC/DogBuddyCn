@@ -80,7 +80,8 @@ export DOGBUDDY_CONFIG="$CONFIG_FILE"
 if [ -d /run/systemd/system ]; then
   echo "-- installing systemd unit dogbuddy.service"
   sed -e "s|@REPO_DIR@|$REPO_DIR|g" -e "s|@VENV_DIR@|$VENV_DIR|g" \
-      -e "s|@DATA_DIR@|$DATA_DIR|g" -e "s|@USER@|$SERVICE_USER|g" \
+      -e "s|@DATA_DIR@|$DATA_DIR|g" -e "s|@CONFIG_FILE@|$CONFIG_FILE|g" \
+      -e "s|@USER@|$SERVICE_USER|g" \
       "$REPO_DIR/systemd/dogbuddy.service" > /etc/systemd/system/dogbuddy.service
   systemctl daemon-reload
   echo "   enable + start:  systemctl enable --now dogbuddy"

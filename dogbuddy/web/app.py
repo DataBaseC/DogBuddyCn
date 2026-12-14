@@ -10,6 +10,7 @@ import os
 import platform
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ from .routes import events as events_routes
 from .routes import files as files_routes
 from .routes import gateway as gateway_routes
 from .routes import groups as groups_routes
+from .routes import harness as harness_routes
+from .routes.harness import local_terminal_enabled, mode_of
 from .routes import iterations as iterations_routes
 from .routes import runs as runs_routes
 from .routes import reviews as reviews_routes
@@ -111,6 +114,7 @@ class WebServices:
         self.watchdog = kw.get("watchdog")
         #: v0.24.0：Review Shadow
         self.review = kw.get("review")
+        self.hooks = kw.get("hooks")
         self.models = kw.get("models")
         self.iterations = kw.get("iterations")
         self.iteration_exec = kw.get("iteration_exec")
@@ -140,6 +144,29 @@ def create_app(svc: WebServices) -> FastAPI:
     app = FastAPI(title="DogBuddyCn", version=__version__)
     app.state.svc = svc
 
+    # v0.32.0：安全响应头。控制台有 web token 等价于全权（能看对话/改配置/
+    # 触发 shell），必须挡住点击劫持、MIME 嗅探与外部脚本注入。
+    # 注意：页面/JS 里没有内联 <script>；style 属性在视图模板中仍有使用，
+    # 所以 style-src 保留 'unsafe-inline'，script-src 收紧为 'self'。
+    _CSP = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+    )
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("Content-Security-Policy", _CSP)
+        if str(getattr(request, "url", "")).find("/api/") >= 0:
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     # ---- health & version (UNAUTHENTICATED on purpose) ----
     # The self-update chain polls these two endpoints: `/healthz` to know the
     # process is up, `/api/version` to assert the new version is actually the
@@ -147,10 +174,23 @@ def create_app(svc: WebServices) -> FastAPI:
     # upgrades on instances that have a token configured.
     @app.get("/healthz")
     def healthz() -> dict:
+        cfg = getattr(svc, "app_config", None)
+        web = getattr(cfg, "web", None)
+        auth_required = bool(web and (getattr(web, "auth_token", "") or
+                                      getattr(web, "password", "")))
         return {
             "ok": True,
             "version": __version__,
             "build": build_stamp(),
+            # v0.32.0：同一前端服务两种形态；公开字段让登录页/桌面壳先决定环境。
+            "mode": mode_of(cfg),
+            "auth_required": auth_required,
+            "llm_configured": bool(svc.config and svc.config.llm_configured()),
+            "features": {
+                "desktop": mode_of(cfg) == "desktop",
+                "terminal": local_terminal_enabled(cfg),
+                "notifications": True,
+            },
             "schema_version": (svc.db.schema_version if getattr(svc, "db", None) else None),
             "pid": os.getpid(),
             "python": platform.python_version(),
@@ -172,6 +212,9 @@ def create_app(svc: WebServices) -> FastAPI:
             "router": (svc.router.health() if getattr(svc, "router", None) else None),
             # v0.24.0：Review Shadow
             "review": (svc.review.health() if getattr(svc, "review", None) else None),
+            # v0.32.0：MCP 桥接状态（启用了几个 server / 发现几个工具）
+            "mcp": (getattr(getattr(getattr(svc, "windows", None), "mcp_bridge", None), "health", lambda: None)()),
+            "hooks": (svc.hooks.health() if getattr(svc, "hooks", None) else None),
             # v0.12.1：流水线（"有没有卡住/失败"要一眼看到）
             "pipelines": (svc.pipelines.health()
                           if getattr(svc, "pipelines", None) else None),
@@ -230,6 +273,7 @@ def create_app(svc: WebServices) -> FastAPI:
     app.include_router(groups_routes.router(svc, auth_deps), prefix="/api")
     # v0.10.50：网关状态（QQ 只接管理员之后，"通没通"要一眼可见）
     app.include_router(gateway_routes.router(svc, auth_deps), prefix="/api")
+    app.include_router(harness_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(windows_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(jobs_routes.router(svc, auth_deps), prefix="/api")
     app.include_router(files_routes.router(svc, auth_deps), prefix="/api")
@@ -275,6 +319,7 @@ def create_app(svc: WebServices) -> FastAPI:
             "rate_limit": svc.rate_limit_status(),
             "windows": len(svc.windows.list()),
             "jobs": len(svc.jobs.list()),
+            "enabled_jobs": sum(1 for j in svc.jobs.list() if j.enabled),
             "llm_configured": bool(svc.config and svc.config.llm_configured()),
             # what a window/job without an override will actually use — the admin
             # agent uses this same default, so workers inherit the admin's model
@@ -283,6 +328,11 @@ def create_app(svc: WebServices) -> FastAPI:
             "last_update": (read_result(app_cfg.paths.data) if app_cfg is not None else None),
             "active_runs": active_runs,
             "run_summary": run_summary,
+            "version": __version__,
+            "build": build_stamp(),
+            "mode": mode_of(app_cfg),
+            "auth_required": bool(getattr(getattr(app_cfg, "web", None), "auth_token", "")
+                                  or getattr(getattr(app_cfg, "web", None), "password", "")),
         }
 
     @base.get("/api/overview", dependencies=auth_deps)
@@ -300,10 +350,18 @@ def create_app(svc: WebServices) -> FastAPI:
         job_rows = []
         for j in svc.jobs.list():
             w = svc.windows.get(j.window_id)
+            last_status = ""
+            try:
+                jr = svc.jobs.runs(j.id, limit=1)
+                if jr:
+                    last_status = str(jr[0].get("status") or "")
+            except Exception:  # noqa: BLE001 — overview never 500s on history
+                last_status = ""
             job_rows.append({
                 "id": j.id, "name": j.name, "window_name": w.name if w else j.window_id,
                 "enabled": j.enabled, "next_run_at": j.next_run_at,
-                "last_status": "", "fail_count": j.fail_count,
+                "last_run_at": j.last_run_at,
+                "last_status": last_status, "fail_count": j.fail_count,
             })
         runs = svc.jobs.runs(limit=10)
         names = {w.id: w.name for w in svc.windows.list()}
@@ -320,8 +378,50 @@ def create_app(svc: WebServices) -> FastAPI:
                 run_summary = reg.summary()
             except Exception:  # noqa: BLE001 — 状态页不能因为台账抖动而 500
                 pass
+        # v0.32.0：总览数字必须来自**服务端单一口径**，不再让前端拿最近 10 条
+        # 运行记录去推算“24h 成功率/今日运行/启用任务数”（线上实测三者全错）。
+        stats: dict[str, Any] = {
+            "version": __version__, "build": build_stamp(),
+            "mode": mode_of(getattr(svc, "app_config", None)),
+        }
+        try:
+            now = datetime.now(timezone.utc)
+            since24 = (now - timedelta(hours=24)).isoformat()
+            today = now.strftime("%Y-%m-%d")
+            conn = svc.db._conn
+            rows24 = conn.execute(
+                "SELECT status FROM job_runs WHERE started_at>=?", (since24,)).fetchall()
+            finals = [str(r[0]) for r in rows24 if str(r[0]) in ("ok", "failed", "timeout", "rate_limited")]
+            ok24 = sum(1 for s in finals if s == "ok")
+            row_today = conn.execute(
+                "SELECT COUNT(*) FROM job_runs WHERE substr(started_at,1,10)=?",
+                (today,)).fetchone()
+            row_pending = conn.execute(
+                "SELECT COUNT(*) FROM pending_decisions WHERE status='pending'").fetchone()
+            row_reviews = conn.execute(
+                "SELECT COUNT(*) FROM review_requests WHERE status IN "
+                "('queued','running','waiting_human')").fetchone()
+            stats.update({
+                "runs_24h": len(finals),
+                "runs_ok_24h": ok24,
+                "success_rate_24h": round(ok24 / len(finals), 4) if finals else None,
+                "runs_today": int(row_today[0] if row_today else 0),
+                "pending_decisions": int(row_pending[0] if row_pending else 0),
+                "reviews_waiting": int(row_reviews[0] if row_reviews else 0),
+            })
+        except Exception:  # noqa: BLE001 — overview must never 500 on a stats query
+            stats.update({"runs_24h": 0, "runs_ok_24h": 0, "success_rate_24h": None,
+                          "runs_today": 0, "pending_decisions": 0, "reviews_waiting": 0})
+        try:
+            ch = svc.cost.health() if getattr(svc, "cost", None) else {}
+            stats.update({"calls_today": int(ch.get("today_calls") or 0),
+                          "tokens_today": int(ch.get("today_tokens") or 0),
+                          "amount_today": float(ch.get("today_amount") or 0)})
+        except Exception:  # noqa: BLE001
+            stats.update({"calls_today": 0, "tokens_today": 0, "amount_today": 0})
         return {"windows": win_rows, "jobs": job_rows, "recent_runs": runs,
-                "active_runs": active_runs, "run_summary": run_summary}
+                "active_runs": active_runs, "run_summary": run_summary,
+                "stats": stats}
 
     app.include_router(base)
 
@@ -333,6 +433,15 @@ def create_app(svc: WebServices) -> FastAPI:
         @app.get("/")
         def index() -> FileResponse:
             return FileResponse(str(static_dir / "index.html"))
+
+        # v0.32.0：PWA service worker 必须从根路径提供并显式允许根作用域；
+        # 放在 /assets/ 下会被浏览器限制在 /assets/ 作用域，无法接管页面导航。
+        @app.get("/sw.js")
+        def service_worker() -> FileResponse:
+            return FileResponse(
+                str(static_dir / "sw.js"), media_type="application/javascript",
+                headers={"Service-Worker-Allowed": "/",
+                         "Cache-Control": "no-cache"})
 
     # v0.15.0：运营站点（静态）—— `/news/` 直接访问，不需要登录
     if getattr(svc, "site_dir", ""):

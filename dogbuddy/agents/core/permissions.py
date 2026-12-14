@@ -230,6 +230,14 @@ class PermissionGate:
             return GateDecision(False, "AUTO mode is forbidden for unattended scheduled tasks; use BUILD")
 
         if mode == "AUTO":
+            # v0.32.0：AUTO 的 shell 仍可全放行（危险命令照旧确认），但**文件写入**
+            # 不能越过工作区——否则 API/配置误设 AUTO 就变成任意文件写。
+            if permission == "write":
+                path = str(args.get("path", ""))
+                if path and _outside_workspace(path, ctx.workspace):
+                    return GateDecision(False, f"AUTO mode: write outside workspace denied ({path})")
+                if path and PANEL_PATH_PATTERN.search(path):
+                    return GateDecision(False, "modifying AegisServerPanel files is forbidden")
             return self._check_dangerous(args, ctx, confirmed, allow_all=True)
 
         if mode == "PLAN":

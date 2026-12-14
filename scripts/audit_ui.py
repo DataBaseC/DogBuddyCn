@@ -98,6 +98,20 @@ def scan_icons() -> tuple[set[str], set[str]]:
     return used, defined
 
 
+def scan_wrong_aliases() -> list[tuple[str, int, str]]:
+    """`global.U` / `global.A` 是错的（导出名是 UI / API）。
+
+    这两个名字写错不会报错：`if (!A || ...) return` 静默退出，运行台账与审核页
+    整页失效（2026-12-14 实测）。静态扫描必须把它变成门禁。
+    """
+    bad: list[tuple[str, int, str]] = []
+    for path in _js_sources():
+        for i, line in enumerate(_read(path).splitlines(), 1):
+            if re.search(r"global\.(U|A)\b", line):
+                bad.append((path.name, i, line.strip()[:100]))
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="audit console CSS classes and icons")
     ap.add_argument("--strict", action="store_true", help="exit 1 when anything is missing")
@@ -126,6 +140,12 @@ def main() -> int:
           f"缺失 {len(icons_missing)} 个")
     for i in icons_missing:
         print(f"    ★ #ic-{i}")
+        problems += 1
+
+    alias_bad = scan_wrong_aliases()
+    print(f"[全局别名] global.U/global.A 误用 {len(alias_bad)} 处")
+    for fname, line_no, text in alias_bad:
+        print(f"    ★ {fname}:{line_no}  {text}")
         problems += 1
 
     print()

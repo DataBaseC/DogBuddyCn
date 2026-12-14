@@ -110,3 +110,55 @@ def test_job_store_lifecycle(tmp_path):
     store.mark_success(job3)
     assert store.get(job3.id).enabled is False
     db.close()
+
+
+def _store(tmp_path):
+    from dogbuddy.ports import Window
+    db = Database(tmp_path / "t.db")
+    db.insert_window(Window(id="w1", name="w1", role="worker_programmer",
+                            workspace_path=str(tmp_path), model="m"))
+    return db, JobStore(db)
+
+
+def test_resume_parked_cron_does_not_fire_in_the_past(tmp_path):
+    """线上 2026-12-14：停用多日的 cron 恢复后 next_run 仍是过去时间，立刻补跑。"""
+    from datetime import datetime, timedelta, timezone
+    db, store = _store(tmp_path)
+    job = store.create("w1", "daily", "0 9 * * *", "巡检")
+    job.last_run_at = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    store.repo.upsert_job(job)
+    store.set_enabled(job.id, False)
+    store.set_enabled(job.id, True)
+    after = store.get(job.id)
+    assert after.enabled is True
+    nxt = datetime.fromisoformat(after.next_run_at)
+    assert nxt > datetime.now(timezone.utc), f"恢复后仍是过去时间：{after.next_run_at}"
+    assert all(j.id != job.id for j in store.due()), "恢复后不应在下一 tick 立即补跑"
+    db.close()
+
+
+def test_resume_expired_once_is_not_replayed(tmp_path):
+    db, store = _store(tmp_path)
+    job = store.create("w1", "one-shot", "2020-01-01T00:00:00", "一次性")
+    store.set_enabled(job.id, False)
+    job = store.get(job.id)
+    store.set_enabled(job.id, True)
+    after = store.get(job.id)
+    assert after.enabled is False, "过期的一次性任务恢复后不能变成启用"
+    assert after.next_run_at is None
+    assert store.due() == []
+    db.close()
+
+
+def test_resume_interval_next_run_is_in_the_future(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    db, store = _store(tmp_path)
+    job = store.create("w1", "interval", "30m", "轮询")
+    job.last_run_at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    store.repo.upsert_job(job)
+    store.set_enabled(job.id, False)
+    store.set_enabled(job.id, True)
+    after = store.get(job.id)
+    assert datetime.fromisoformat(after.next_run_at) > datetime.now(timezone.utc)
+    assert all(j.id != job.id for j in store.due())
+    db.close()

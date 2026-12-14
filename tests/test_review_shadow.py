@@ -108,7 +108,10 @@ def test_shadow_fail_only_records_not_rework(tmp_path):
     _run(svc.on_run_finished(Event("run.finished", {
         "id": "rr1", "kind": "review", "status": "done", "summary": body})))
     assert store.get_review_request(req["id"])["status"] == "failed"
-    assert store.get_work_item(wi["id"])["status"] == "working"
+    # v0.32.0：shadow 不阻断交付，但 WorkItem 生命周期要收口（done + review_status failed）；
+    # 否则它会永远停在 working，被 /continue 当成未完成任务。
+    got = store.get_work_item(wi["id"])
+    assert got["status"] == "done" and got["review_status"] == "failed"
     assert not fw.calls
     db.close()
 
@@ -193,6 +196,62 @@ def test_enforce_fail_dispatches_one_rework_then_human(tmp_path):
         "id": "rr2", "kind": "review", "status": "done", "summary": body})))
     assert len([c for c in fw.calls if c["origin"] == "rework"]) == 1
     assert store.get_work_item(wi["id"])["status"] == "waiting_human"
+    db.close()
+
+
+class _WorkspaceWindows(FakeWindows):
+    def __init__(self, reviewer_role="worker_reviewer", reviewer_ws="/ws",
+                 worker_ws="/ws"):
+        super().__init__()
+        self.reviewer.role = reviewer_role
+        self._ws = {"reviewer": reviewer_ws, "w1": worker_ws}
+
+    def effective_workspace(self, w):
+        return self._ws.get(w.id, "/ws")
+
+
+def test_reviewer_wrong_role_goes_waiting_human(tmp_path):
+    """非 worker_reviewer 可以写文件 → 不能当独立审查员。"""
+    db, store, wi = _stack(tmp_path)
+    fw = _WorkspaceWindows(reviewer_role="worker_programmer")
+    svc = ReviewService(store, fw, None, mode="shadow", window_id="reviewer", db=db)
+    _run(svc.on_run_finished(Event("run.finished", {
+        "id": "r1", "kind": "router", "status": "done",
+        "work_item_id": wi["id"], "parent_run_id": "", "summary": "done"})))
+    req = store.get_review_by_source_run("r1")
+    assert req["status"] == "waiting_human" and "worker_reviewer" in req["summary"]
+    assert fw.calls == []
+    db.close()
+
+
+def test_reviewer_different_workspace_goes_waiting_human(tmp_path):
+    """审查员看不到执行者的工作区 → 审计无意义，转人工。"""
+    db, store, wi = _stack(tmp_path)
+    fw = _WorkspaceWindows(reviewer_ws="/other", worker_ws="/ws")
+    svc = ReviewService(store, fw, None, mode="shadow", window_id="reviewer", db=db)
+    _run(svc.on_run_finished(Event("run.finished", {
+        "id": "r1", "kind": "router", "status": "done",
+        "work_item_id": wi["id"], "parent_run_id": "", "summary": "done"})))
+    req = store.get_review_by_source_run("r1")
+    assert req["status"] == "waiting_human" and "workspace" in req["summary"]
+    assert fw.calls == []
+    db.close()
+
+
+def test_work_item_closed_when_review_not_required(tmp_path):
+    """mode=off / 不要求审核时，运行终态要把 WorkItem 收口，不能永久 working。"""
+    db, store, wi = _stack(tmp_path)
+    store.update_work_item(wi["id"], review_required=0)
+    svc = ReviewService(store, FakeWindows(), None, mode="off", db=db)
+    _run(svc.on_run_finished(Event("run.finished", {
+        "id": "r1", "kind": "router", "status": "done",
+        "work_item_id": wi["id"], "parent_run_id": ""})))
+    assert store.get_work_item(wi["id"])["status"] == "done"
+    store.update_work_item(wi["id"], status="working")
+    _run(svc.on_run_finished(Event("run.finished", {
+        "id": "r2", "kind": "router", "status": "failed",
+        "work_item_id": wi["id"], "parent_run_id": ""})))
+    assert store.get_work_item(wi["id"])["status"] == "failed"
     db.close()
 
 

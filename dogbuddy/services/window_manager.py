@@ -78,20 +78,25 @@ def _run_terminal(result: Any) -> tuple[str, str, str]:
       * `timeout`         → timeout；其余失败 → failed；ok → done。
     """
     st = _run_status(result)
+    meta = getattr(result, "meta", None) or {}
+    stop = str(getattr(result, "stop_reason", "") or meta.get("stop_reason") or "")
+    error_code = str(getattr(result, "error_code", "")
+                     or meta.get("error_code") or "")
     if st == "rate_limited":
         return ("paused", "", "")
-    stop = str(getattr(result, "stop_reason", "") or "")
     raw_status = str(getattr(result, "status", "") or "")
     if stop == "max_iterations":
         return ("partial", "[撞迭代上限·未完成，可 run_retry 续跑] ",
                 "max_iterations_reached")
+    if stop == "loop_detected":
+        return ("failed", "[重复调用熔断·已停止] ", "loop_detected")
     # `_run_status` 是 job_runs 口径、不认 timeout（falls through 到 failed）——
     # 台账这边要如实记 timeout（`task_timeout` 到点 = 超时，不是"失败"）。
     if st == "timeout" or stop == "timeout" or raw_status == "timeout":
-        return ("timeout", "", str(getattr(result, "error_code", "") or ""))
+        return ("timeout", "", error_code)
     if st == "ok":
         return ("done", "", "")
-    return ("failed", "", str(getattr(result, "error_code", "") or ""))
+    return ("failed", "", error_code)
 
 
 @dataclass
@@ -653,11 +658,14 @@ class WindowManager:
         spec = get_role(role)
         if spec is None:
             raise ValueError(f"unknown role: {role}")
+        mode = (str(mode or "").strip().upper() or spec.default_mode)
+        if mode not in ("BUILD", "PLAN", "AUTO"):
+            raise ValueError(f"invalid mode: {mode} (allowed: BUILD | PLAN | AUTO)")
         checked_params = self._check_params(params)
         ws = Path(workspace_path).expanduser()
         ws.mkdir(parents=True, exist_ok=True)
         w = Window(id=new_id(), name=name, role=role, workspace_path=str(ws.resolve()),
-                   model=model, mode=mode if mode in ("BUILD", "PLAN", "AUTO") else spec.default_mode,
+                   model=model, mode=mode,
                    status="idle", llm_profile=llm_profile or "",
                    params=checked_params)
         self.db.insert_window(w)
@@ -690,8 +698,10 @@ class WindowManager:
 
     def update(self, window_id: str, **fields: Any) -> Window:
         rt = self._rt(window_id)
-        if "mode" in fields and fields["mode"] not in ("BUILD", "PLAN", "AUTO"):
-            raise ValueError(f"invalid mode: {fields['mode']}")
+        if "mode" in fields:
+            fields["mode"] = str(fields["mode"] or "").strip().upper()
+            if fields["mode"] not in ("BUILD", "PLAN", "AUTO"):
+                raise ValueError(f"invalid mode: {fields['mode']}")
         if "params" in fields and fields["params"] is not None:
             fields["params"] = self._check_params(fields["params"])
         w = self.db.update_window(rt.window.id, **fields)
@@ -886,6 +896,10 @@ class WindowManager:
             return
         if (getattr(task, "meta", None) or {}).get("group_step"):
             return
+        # 审核/返工是内部编排，不该把 reviewer 原文当“任务完成”推给用户。
+        _meta = getattr(task, "meta", None) or {}
+        if _meta.get("review_id") or str(_meta.get("sender") or "") == "reviewer":
+            return
         if str(getattr(task, "kind", "prompt") or "prompt") != "prompt":
             return
         status = _run_status(result)
@@ -996,9 +1010,13 @@ class WindowManager:
         """Manual (human-initiated) run — head-of-queue, fire-and-forget.
 
         v0.21.0：统一走 `dispatch_run()`；保留 `_manual_last` 供限速自动续跑。
+        v0.32.0：**不再因 Router 接管而拒绝人工/管理员派单**。Router 只应接管
+        「用户消息入口」（/task、/continue 等），不该把管理员自己的
+        `window_dispatch` / 控制台派单按钮变成死路——2026-12-14 线上实测：
+        kernel.route=auto 时管理员调用 window_dispatch 被拒（"Router 接管中"），
+        它只能干等员工，最终把自检报告写成"员工被 Router 接管"。
+        显式派单仍走统一入口、仍建 Run/队列，只是不经过 WorkItem 审核链。
         """
-        if self.route_mode in ("explicit", "auto"):
-            raise RuntimeError("Router 接管中：请用 /task 创建 WorkItem，不能直接派单")
         self._manual_last[window_id] = {"prompt": prompt, "attempts": 0}
         try:
             handle = self.dispatch_run(window_id=window_id, prompt=prompt,
@@ -1141,7 +1159,15 @@ class WindowManager:
             except Exception:  # noqa: BLE001 — 台账失败不能影响运行
                 logger.warning("run start-bookkeeping failed for %s", run_id, exc_info=True)
         try:
-            return await self._execute_inner(rt, task)
+            result = await self._execute_inner(rt, task)
+            # v0.32.0：**终态收尾必须覆盖所有执行路径**。以前台账收尾写在
+            # `_execute_inner` 的默认路径末尾，而群组步骤走 `_custom_runners`
+            # 提前 `return await custom()` → 步骤 Run 永远停在 running（线上
+            # r-06ddaab1 一直挂到重启；父 Run 已 done）。把终态统一放到
+            # `_execute`（正常返回/取消/异常三条路都经过）之后，自定义执行体
+            # 也能拿到真实终态。
+            self._finish_task_run(task, result)
+            return result
         except asyncio.CancelledError:
             if run_id and _runs is not None:
                 try:
@@ -1156,6 +1182,45 @@ class WindowManager:
                 except Exception:  # noqa: BLE001
                     logger.debug("run failure bookkeeping failed", exc_info=True)
             raise
+
+    def _finish_task_run(self, task: TaskItem, result: Any) -> None:
+        """把这一轮执行的 runs 台账收成终态（幂等；只对仍 live 的 Run 生效）。"""
+        run_id = str((getattr(task, "meta", None) or {}).get("run_id") or "")
+        _runs = getattr(self, "runs", None)
+        if not run_id or _runs is None:
+            return
+        try:
+            status, prefix, code = _run_terminal(result)
+            if status == "paused":
+                _runs.note_pause(run_id, 0.0)
+                return
+            # 已经结束的 Run 不重复写终态（防止自定义执行体/上层已收尾时覆盖）
+            cur = _runs.get(run_id)
+            if cur is not None and str(getattr(cur, "status", "") or "") in (
+                    "done", "partial", "failed", "cancelled", "timeout",
+                    "interrupted", "paused"):
+                return
+            _meta = getattr(task, "meta", None) or {}
+            # RunnerResult has `summary`; AgentResult (group step) only `content`.
+            summary = str(getattr(result, "summary", "") or
+                          getattr(result, "content", "") or "")
+            iterations = getattr(result, "iterations", None)
+            if iterations is None:
+                iterations = (getattr(result, "meta", None) or {}).get("iterations")
+            if iterations is not None:
+                try:
+                    _runs.update(run_id, iterations=int(iterations),
+                                 last_tool=str(getattr(result, "last_tool", "") or
+                                               (getattr(result, "meta", None) or {}).get("last_tool", "")
+                                               or ""))
+                except Exception:  # noqa: BLE001
+                    logger.debug("run telemetry update failed", exc_info=True)
+            _limit = 20000 if _meta.get("review_id") else 800
+            _runs.finish(run_id, status,
+                         summary=(prefix + summary)[:_limit],
+                         error_code=code)
+        except Exception:  # noqa: BLE001
+            logger.debug("run finish bookkeeping failed", exc_info=True)
 
     async def _execute_inner(self, rt: WindowRuntime, task: TaskItem) -> Any:
         # v0.22.0：群组步骤等自定义执行体（在 session_lock 内、走队列）。
@@ -1288,23 +1353,6 @@ class WindowManager:
         # 定时任务那一侧由调度器发（task.job_id 非空），这里只补人工那条，避免重复。
         self._emit_run_finished(w, task, result)
         self._report_manual_run(w, task, result)
-        # 运行台账收尾（限速暂停单独记 paused，便于界面显示"暂停中 · 已等 N 秒"）
-        run_id = str((getattr(task, "meta", None) or {}).get("run_id") or "")
-        _runs = getattr(self, "runs", None)
-        if run_id and _runs is not None:
-            try:
-                status, prefix, code = _run_terminal(result)
-                if status == "paused":
-                    _runs.note_pause(run_id, 0.0)
-                else:
-                    _meta = getattr(task, "meta", None) or {}
-                    _limit = 20000 if _meta.get("review_id") else 800
-                    _runs.finish(run_id, status,
-                                 summary=(prefix + str(getattr(result, "summary", "") or ""))[:_limit],
-                                 error_code=code)
-            except Exception:  # noqa: BLE001
-                logger.debug("run finish bookkeeping failed", exc_info=True)
-
         if result.pending_questions and self.bus:
             for q in result.pending_questions:
                 self.bus.emit(Event(type=WORKER_QUESTION, payload={

@@ -1,4 +1,4 @@
-# DogBuddyCn systemd unit (install.sh fills in @REPO_DIR@ @VENV_DIR@ @DATA_DIR@ @USER@)
+# DogBuddyCn systemd unit (install.sh fills in @REPO_DIR@ @VENV_DIR@ @DATA_DIR@ @CONFIG_FILE@ @USER@)
 # Copyright (C) 2026 DogBuddyCn contributors — AGPL-3.0
 [Unit]
 Description=DogBuddyCn — multi-agent digital team (QQ gateway + worker windows + web console)
@@ -9,7 +9,7 @@ Wants=network-online.target
 Type=simple
 User=@USER@
 WorkingDirectory=@REPO_DIR@
-Environment=DOGBUDDY_CONFIG=@DATA_DIR@/config.yaml
+Environment=DOGBUDDY_CONFIG=@CONFIG_FILE@
 Environment=PYTHONUNBUFFERED=1
 ExecStart=@VENV_DIR@/bin/python -m dogbuddy.main
 Restart=always

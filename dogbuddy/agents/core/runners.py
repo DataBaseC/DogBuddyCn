@@ -81,7 +81,7 @@ class PromptRunner:
         # 不会计进连续失败（否则重度限速会把 job 误判死）
         if result.stop_reason == "rate_limited":
             status = "rate_limited"
-        elif result.stop_reason == "error":
+        elif result.stop_reason in ("error", "loop_detected"):
             status = "failed"
         else:
             status = "ok"

@@ -64,3 +64,16 @@ def test_dispatch_run_rejects_unknown_window(tmp_path):
     with pytest.raises(ValueError):
         wm.dispatch_run(window_id="nope", prompt="x")
     db.close()
+
+
+def test_manual_dispatch_still_works_when_router_takeover_is_on(tmp_path):
+    """v0.32.0 回归：route=auto 只接管用户消息入口，不能把管理员/控制台的
+    显式派单也拒掉（线上 2026-12-14 实测 window_dispatch 被拒）。"""
+    db, wm, w = _stack(tmp_path)
+    wm.route_mode = "auto"
+    handle = wm.dispatch_manual(w.id, "管理员显式派活")
+    assert handle is not None and handle.run_id
+    run = wm.runs.get(handle.run_id)
+    assert run is not None and run.prompt == "管理员显式派活"
+    handle.cancel()
+    db.close()

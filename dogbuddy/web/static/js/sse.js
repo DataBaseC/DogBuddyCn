@@ -74,11 +74,20 @@
    */
   function start() {
     if (conn || typeof A.events !== 'function') return;
-    state.connected = true;
+    // 真实连接态：open 才 true，error/down 立即 false（供重连提示与轮询兜底）。
+    state.connected = false;
     conn = A.events(function (frame) {
       dispatch(frame);
+    }, {
+      onOpen: function () {
+        state.connected = true;
+        dispatch({ type: 'sse.open', payload: {} });
+      },
+      onError: function () {
+        state.connected = false;
+        dispatch({ type: 'sse.down', payload: { reason: 'error' } });
+      }
     });
-    dispatch({ type: 'sse.open', payload: {} });
   }
 
   /**

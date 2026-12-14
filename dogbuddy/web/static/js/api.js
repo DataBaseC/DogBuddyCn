@@ -95,8 +95,31 @@
     },
 
     /* ---------------- 状态 / 总览 ---------------- */
+    /* 公开探针：登录前判断“要不要登录 / 本地桌面还是服务器” */
+    healthz: function () {
+      return global.fetch('/healthz', { cache: 'no-store' }).then(function (r) {
+        return r.ok ? r.json() : null;
+      }).catch(function () { return null; });
+    },
+    authStatus: function () {
+      return request('GET', '/api/auth/status', null, { noAuthRedirect: true });
+    },
     status: function () { return request('GET', '/api/status'); },            /* GET /api/status */
     overview: function () { return request('GET', '/api/overview'); },        /* GET /api/overview */
+
+    /* ---------------- 本地桌面 Harness（服务端按 loopback/desktop 守卫） ---------------- */
+    harness: {
+      info: function () { return request('GET', '/api/harness/info'); },
+      dirs: function (path) { return request('GET', '/api/harness/dirs' + qs({ path: path || '' })); },
+      openWorkspace: function (path, name) {
+        return request('POST', '/api/harness/open-workspace', { path: path, name: name || '' });
+      },
+      exec: function (command, cwd, timeout) {
+        return request('POST', '/api/harness/exec', {
+          command: command, cwd: cwd || '', timeout: timeout || 60
+        });
+      }
+    },
 
     /* ---------------- 控制台 ↔ 管理员对话 ---------------- */
     /* ---------------- 对话（v9：一个管理员，多个对话） ---------------- */
@@ -537,7 +560,8 @@
      * @param {(frame: Object) => void} onEvent 每帧 JSON 对象 {type, payload, created_at} 的回调
      * @returns {{close: () => void}} 连接句柄（close 后不再重连）
      */
-    events: function (onEvent) {
+    events: function (onEvent, opts) {
+      opts = opts || {};
       var closed = false;
       var es = null;
       var attempt = 0;
@@ -563,7 +587,10 @@
             schedule();
             return;
           }
-          es.onopen = function () { attempt = 0; };
+          es.onopen = function () {
+            attempt = 0;
+            if (opts.onOpen) { try { opts.onOpen(); } catch (e) { /* 忽略 */ } }
+          };
           es.onmessage = function (ev) {
             if (closed || !ev || typeof ev.data !== 'string') return;
             var frame = null;
@@ -575,6 +602,7 @@
             if (closed) return;
             try { es.close(); } catch (e) { /* 忽略 */ }
             es = null;
+            if (opts.onError) { try { opts.onError(); } catch (e) { /* 忽略 */ } }
             schedule();
           };
         }).catch(function () {

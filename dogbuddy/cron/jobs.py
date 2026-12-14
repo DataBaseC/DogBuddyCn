@@ -213,17 +213,30 @@ def _parse_aware(value: Any) -> Optional[datetime]:
     return None
 
 
-def compute_next_run(schedule: dict[str, Any], last_run_at: Optional[str] = None) -> Optional[str]:
-    """Next run time as ISO string, or None if no more runs (Hermes semantics)."""
-    now = _now()
+def compute_next_run(schedule: dict[str, Any], last_run_at: Optional[str] = None,
+                     *, from_now: bool = False,
+                     now: Optional[datetime] = None) -> Optional[str]:
+    """Next run time as ISO string, or None if no more runs (Hermes semantics).
+
+    `from_now=True` (used when resuming a parked job) anchors on the current
+    clock instead of `last_run_at` — otherwise a job paused for days computes a
+    next_run in the past and fires immediately on the next tick (2026-12-14
+    incident: two cron jobs both caught up at 19:51 after resume).
+    """
+    now = now or _now()
     if not isinstance(schedule, dict):
         return None
     kind = schedule.get("kind")
     if kind == "once":
         run_at = _parse_aware(schedule.get("run_at"))
-        return run_at.isoformat() if run_at else None
-    # Recurring kinds anchor on last_run_at so restarts don't re-anchor.
-    base_time = _parse_aware(last_run_at) or now
+        if run_at is None:
+            return None
+        if from_now and run_at <= now:
+            return None
+        return run_at.isoformat()
+    # Recurring kinds anchor on last_run_at so restarts don't re-anchor;
+    # explicit resume opts into the current clock.
+    base_time = (_parse_aware(last_run_at) if not from_now else None) or now
     if kind == "interval":
         minutes = schedule.get("minutes")
         if minutes is None:
@@ -290,9 +303,20 @@ class JobStore:
         job = self.repo.get_job(job_id)
         if job is None:
             raise ValueError(f"job not found: {job_id}")
-        job.enabled = enabled
         if enabled:
-            job.next_run_at = compute_next_run(job.schedule, job.last_run_at)
+            nxt = compute_next_run(job.schedule, None, from_now=True)
+            # 过期的一次性任务恢复后不能“一启用就重放”；保持停用并清空 next_run。
+            if job.schedule_type == "once" and not nxt:
+                job.enabled = False
+                job.next_run_at = None
+            elif job.schedule_type == "once":
+                job.enabled = True
+                job.next_run_at = nxt
+            else:
+                job.enabled = True
+                job.next_run_at = nxt
+        else:
+            job.enabled = False
         return self.repo.upsert_job(job)
 
     def remove(self, job_id: str) -> bool:

@@ -70,7 +70,10 @@ class ConfigService:
         return p, b, (k or "")
 
     def llm_configured(self) -> bool:
-        cfg = self.app.llm if self.app is not None else None
+        # `active_llm_profile` 可能指向单独的配置套（与默认 llm 段不同）；
+        # 只看默认段会在 profile 已配好时误报“未配置 LLM”。
+        cfg = (self.app.llm_for(getattr(self.app, "active_llm_profile", "") or None)
+               if self.app is not None else None)
         if cfg is None:
             return False
         if (cfg.provider or "") == "ollama":

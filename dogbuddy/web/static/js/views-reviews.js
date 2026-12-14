@@ -3,8 +3,8 @@
  */
 (function (global) {
   'use strict';
-  var U = global.U;
-  var A = global.A;
+  var U = global.UI;
+  var A = global.API;
 
   var Reviews = {
     rows: [],

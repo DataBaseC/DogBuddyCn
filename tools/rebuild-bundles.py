@@ -115,7 +115,8 @@ def main(argv: list | None = None) -> int:
             stale.append(bundle_name)
         else:
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(expected, encoding="utf-8")
+            # 统一 LF（git blob 也是 LF）：Windows 上 CRLF 会让本地指纹与线上不同。
+            out.write_text(expected, encoding="utf-8", newline="\n")
             print("rebuild-bundles: 已生成 %s（%d 个源文件）" % (bundle_name, len(sources)))
 
     if args.check and stale:

@@ -52,10 +52,16 @@ def static_root() -> Path:
 
 
 def sha10(path: Path) -> str:
-    """资源指纹：文件内容 sha256 的前 10 位十六进制。"""
+    """资源指纹：文件内容 sha256 的前 10 位十六进制。
+
+    v0.32.0：**跨平台一致**——先把 CRLF 归一成 LF 再算。否则 Windows 工作树
+    （core.autocrlf=true 写出的 CRLF）算出的指纹与 Linux 服务器/线上 blob 不同，
+    `--check` 在 Windows 假绿、在 Linux 失败（2026-12-14 qa-ops 实测）。
+    """
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
+            chunk = chunk.replace(b"\r\n", b"\n")
             h.update(chunk)
     return h.hexdigest()[:10]
 
@@ -68,7 +74,8 @@ def collect_files(root: Path) -> dict:
     mapping: dict = {}
     for sub, pattern, recursive in (("js", "*.js", False),
                                     ("css", "*.css", False),
-                                    ("assets", "*", True)):
+                                    ("assets", "*", True),
+                                    ("icons", "*", True)):
         base = root / sub
         if not base.is_dir():
             continue
@@ -78,6 +85,10 @@ def collect_files(root: Path) -> dict:
                 continue
             rel = p.relative_to(root).as_posix()
             mapping[rel] = sha10(p)
+    # PWA manifest is a root-level file referenced as /assets/manifest.webmanifest.
+    man = root / "manifest.webmanifest"
+    if man.is_file():
+        mapping["manifest.webmanifest"] = sha10(man)
     return mapping
 
 
@@ -143,7 +154,8 @@ def main(argv: list | None = None) -> int:
         if args.check:
             stale.append(html.name)
         else:
-            html.write_text(rewritten, encoding="utf-8")
+            # 统一 LF：避免 Windows 写回 CRLF 导致提交 blob 与本地文件指纹不一致。
+            html.write_text(rewritten, encoding="utf-8", newline="\n")
             print("fingerprint: 已更新 %s" % html.name)
 
     if args.check and stale:

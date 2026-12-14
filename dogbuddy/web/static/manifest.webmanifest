@@ -1,0 +1,25 @@
+{
+  "name": "DogBuddyCn Harness",
+  "short_name": "DogBuddy",
+  "description": "多 Agent 数字团队与本地桌面 Harness：对话、工位、任务、审核、文件与终端。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0b0f19",
+  "theme_color": "#4f8cff",
+  "categories": ["developer", "productivity", "utilities"],
+  "icons": [
+    {"src": "/assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/assets/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "管理员对话", "short_name": "对话", "url": "/?view=chat"},
+    {"name": "工位与团队", "short_name": "工位", "url": "/?view=windows"},
+    {"name": "任务与运行", "short_name": "任务", "url": "/?view=jobs"}
+  ]
+}

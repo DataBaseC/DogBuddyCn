@@ -13,6 +13,22 @@
     logs: '日志审计', settings: '设置'
   };
 
+  /* v0.32.0：7 个主区域 + 子视图。旧 16 个 view id 全部保留（深链/测试/命令面板），
+     侧栏只展示 7 个区域；子导航由渲染函数生成。 */
+  var AREAS = [
+    { id: 'home', label: '工作台', icon: 'grid', views: ['overview', 'chat'] },
+    { id: 'team', label: '工位与团队', icon: 'monitor', views: ['windows', 'groups', 'projects', 'capabilities'] },
+    { id: 'tasks', label: '任务与运行', icon: 'clock', views: ['jobs', 'operations', 'logs'] },
+    { id: 'review', label: '审核与待决', icon: 'shield', views: ['decisions', 'reviews'] },
+    { id: 'workspace', label: '文件与终端', icon: 'folder', views: ['files'] },
+    { id: 'models', label: '模型与成本', icon: 'cpu', views: ['models', 'costs', 'ledger'] }
+  ];
+  var VIEW_AREA = {};
+  AREAS.forEach(function (a) {
+    a.views.forEach(function (v) { VIEW_AREA[v] = a.id; });
+  });
+  VIEW_AREA.settings = 'settings';
+
   var App = {
     view: 'overview',
     statusTimer: null,
@@ -42,6 +58,7 @@
     },
 
     logout: function () {
+      if (global.SSE && global.SSE.stop) global.SSE.stop();
       A.clearToken();
       App.showLogin('已退出登录');
     },
@@ -101,20 +118,110 @@
     },
 
     /* ---------------- 路由 ---------------- */
-    go: function (view, params) {
+    areaOf: function (view) {
+      return VIEW_AREA[view] || '';
+    },
+
+    renderSubnav: function (areaId) {
+      var host = document.getElementById('nav-sub');
+      if (!host) return;
+      var area = null;
+      AREAS.forEach(function (a) { if (a.id === areaId) area = a; });
+      if (!area) { host.innerHTML = ''; return; }
+      host.innerHTML = area.views.map(function (v) {
+        return '<button type="button" class="nav-sub-item' + (App.view === v ? ' active' : '') +
+          '" data-view="' + v + '">' + U.esc(TITLES[v] || v) + '</button>';
+      }).join('');
+    },
+
+    /* 解析 #/view?k=v 或 ?view=chat（PWA 快捷方式） */
+    parseRoute: function () {
+      var view = 'overview';
+      var params = {};
+      var raw = (global.location.hash || '').replace(/^#\/?/, '');
+      if (!raw) {
+        try {
+          var q = new URLSearchParams(global.location.search || '');
+          if (q.get('view')) raw = q.get('view');
+        } catch (e) { /* 忽略 */ }
+      }
+      if (raw) {
+        var parts = raw.split('?');
+        var candidate = decodeURIComponent(parts[0] || '');
+        if (TITLES[candidate]) view = candidate;
+        if (parts[1]) {
+          parts[1].split('&').forEach(function (kv) {
+            if (!kv) return;
+            var i = kv.indexOf('=');
+            var k = decodeURIComponent(i >= 0 ? kv.slice(0, i) : kv);
+            var v = decodeURIComponent(i >= 0 ? kv.slice(i + 1) : '');
+            if (k) params[k] = v;
+          });
+        }
+      }
+      return { view: view, params: params };
+    },
+
+    syncUrl: function (view, params) {
+      try {
+        var q = [];
+        Object.keys(params || {}).forEach(function (k) {
+          if (params[k] !== undefined && params[k] !== null && params[k] !== '') {
+            q.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+          }
+        });
+        var next = '#/' + view + (q.length ? '?' + q.join('&') : '');
+        if (global.location.hash !== next) {
+          global.history.pushState({ view: view }, '', next);
+        }
+      } catch (e) { /* 忽略 */ }
+    },
+
+    applyRoute: function () {
+      var r = App.parseRoute();
+      App.go(r.view, r.params, { fromRoute: true });
+    },
+
+    goArea: function (areaId) {
+      if (areaId === 'settings') { App.go('settings'); return; }
+      var area = null;
+      AREAS.forEach(function (a) { if (a.id === areaId) area = a; });
+      if (!area) return;
+      // 已在当前区域：保持当前子视图；否则进区域默认视图。
+      if (App.areaOf(App.view) === areaId) { App.renderSubnav(areaId); return; }
+      App.go(area.views[0]);
+    },
+
+    go: function (view, params, opts) {
       if (!TITLES[view]) view = 'overview';
+      params = params || {};
+      opts = opts || {};
       App.view = view;
+      App.area = App.areaOf(view);
       U.$$('.view').forEach(function (v) {
         v.classList.toggle('active', v.id === 'view-' + view);
       });
       U.$$('#nav-main .nav-item').forEach(function (n) {
-        n.classList.toggle('active', n.getAttribute('data-view') === view);
+        if (n.hasAttribute('data-area')) {
+          n.classList.toggle('active', n.getAttribute('data-area') === App.area);
+        } else {
+          n.classList.toggle('active', n.getAttribute('data-view') === view);
+        }
       });
+      App.renderSubnav(App.area);
       var title = document.getElementById('page-title');
       if (title) title.textContent = TITLES[view];
+      var root = document.querySelector('.crumbs .crumb-root');
+      if (root) {
+        var areaObj = null;
+        AREAS.forEach(function (a) { if (a.id === App.area) areaObj = a; });
+        root.textContent = areaObj ? areaObj.label : '控制台';
+      }
       var side = document.getElementById('sidebar');
       if (side) side.classList.remove('open');
+      if (!opts.fromRoute) App.syncUrl(view, params);
       App.renderView(params);
+      if (global.Harness && global.Harness.onView) global.Harness.onView(view, params);
     },
 
     renderView: function (params) {
@@ -195,7 +302,13 @@
         if (dot) {
           dot.className = 'dot ' + (st.running ? 'dot-run pulse' : 'dot-idle');
         }
-        if (title) title.textContent = st.running ? '运行中' : '已停止';
+        /* v0.32.0：侧栏显示真实运行数；st.running 只是“服务存活”，不是任务状态。 */
+        var live = (st.run_summary && st.run_summary.total_live) || 0;
+        if (title) {
+          title.textContent = st.running
+            ? (live ? ('运行中 · ' + live + ' 个任务') : '空闲待命')
+            : '已停止';
+        }
         if (rate) {
           var waiting = st.rate_limit && st.rate_limit.waiting;
           rate.classList.toggle('hidden', !waiting);
@@ -217,10 +330,29 @@
     /* ---------------- 快捷键与全局交互 ---------------- */
     bindGlobal: function () {
       /* 导航 */
-      U.$$('#nav-main .nav-item').forEach(function (n) {
+      U.$$('#nav-main .nav-area').forEach(function (n) {
         n.addEventListener('click', function () {
-          App.go(n.getAttribute('data-view'));
+          App.goArea(n.getAttribute('data-area'));
         });
+      });
+      U.$$('#nav-main .nav-item[data-view]').forEach(function (n) {
+        n.addEventListener('click', function () {
+          var v = n.getAttribute('data-view');
+          if (v) App.go(v);
+        });
+      });
+      var navSub = document.getElementById('nav-sub');
+      if (navSub) {
+        navSub.addEventListener('click', function (e) {
+          var b = e.target.closest && e.target.closest('[data-view]');
+          if (b) App.go(b.getAttribute('data-view'));
+        });
+      }
+      /* 浏览器前进/后退 / 手输 hash 深链 */
+      global.addEventListener('popstate', function () { App.applyRoute(); });
+      global.addEventListener('hashchange', function () {
+        var r = App.parseRoute();
+        if (r.view !== App.view) App.go(r.view, r.params, { fromRoute: true });
       });
       /* 顶栏 */
       var refresh = document.getElementById('btn-refresh');
@@ -245,18 +377,22 @@
           if (side) side.classList.toggle('open');
         });
       }
-      /* 全局搜索：跳转到工位页并过滤 */
+      /* 全局搜索：改为打开命令面板（v0.32.0）；旧行为（跳工位过滤）交给面板搜索 */
       var search = document.getElementById('global-search');
       if (search) {
+        search.addEventListener('focus', function () {
+          search.blur();
+          if (global.Harness && global.Harness.openPalette) global.Harness.openPalette();
+        });
+        search.addEventListener('click', function (e) {
+          e.preventDefault();
+          if (global.Harness && global.Harness.openPalette) global.Harness.openPalette();
+        });
         search.addEventListener('keydown', function (e) {
-          if (e.key !== 'Enter') return;
-          var kw = search.value.trim();
-          if (!kw) return;
-          V.Windows.keyword = kw;
-          var winSearch = document.getElementById('win-search');
-          if (winSearch) winSearch.value = kw;
-          App.go('windows');
-          U.toast('info', '在工位中搜索：' + kw);
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (global.Harness && global.Harness.openPalette) global.Harness.openPalette();
+          }
         });
       }
       /* 视图内跳转按钮 */
@@ -375,8 +511,11 @@
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
           e.preventDefault();
-          var s = document.getElementById('global-search');
-          if (s) s.focus();
+          if (global.Harness && global.Harness.openPalette) global.Harness.openPalette();
+          else {
+            var s = document.getElementById('global-search');
+            if (s) s.focus();
+          }
           return;
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -397,6 +536,8 @@
 
     /* ---------------- 启动 ---------------- */
     boot: function () {
+      /* 新 Harness 外壳：环境识别 / 命令面板 / 通知 / 本地工作区与终端 / PWA */
+      if (global.Harness && global.Harness.init) global.Harness.init();
       /* SSE 实时事件接上（断线自动重连；退订/分发见 sse.js 与各视图钩子） */
       if (global.SSE) global.SSE.start();
       /* 待决红点初值（后续由 SSE decision.* 实时增减） */
@@ -415,7 +556,7 @@
       App.statusTimer = setInterval(function () {
         App.refreshStatus();
       }, 15000);
-      App.go(App.view || 'overview');
+      App.applyRoute();
       App.booted = true;
     },
 
@@ -423,12 +564,22 @@
       App.bindLogin();
       App.bindGlobal();
       global.FileMgr.init();
-      if (A.getToken()) {
-        App.hideLogin();
-        App.boot();
-      } else {
-        App.showLogin();
-      }
+      /* v0.32.0：本地 open mode（未配置 token/password）免登录直接进入；
+         远程服务器仍先显示登录层。healthz 公开，不会泄露凭据。 */
+      var go = function () { App.hideLogin(); App.boot(); };
+      if (A.getToken()) { go(); return; }
+      A.healthz().then(function (h) {
+        App.env = h || {};
+        if (h && h.auth_required === false) { go(); return; }
+        return A.authStatus().then(function (st) {
+          if (st && st.required === false) { go(); return; }
+          App.showLogin();
+        }).catch(function () { App.showLogin(); });
+      }).catch(function () {
+        A.authStatus().then(function (st) {
+          if (st && st.required === false) go(); else App.showLogin();
+        }).catch(function () { App.showLogin(); });
+      });
     }
   };
 
