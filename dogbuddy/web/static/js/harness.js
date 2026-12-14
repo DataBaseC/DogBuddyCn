@@ -184,6 +184,7 @@
       if (!host) return;
       var env = H.env || {};
       var configured = env.llm_configured !== false;
+      var localCap = H.terminalEnabled();
       host.innerHTML =
         '<section class="hero-card">' +
           '<div class="hero-glow"></div>' +
@@ -200,8 +201,10 @@
             '<button class="hero-chip" data-hero="new-job" type="button">' + U.icon('clock', 'sm') + '新建任务</button>' +
             '<button class="hero-chip" data-hero="new-window" type="button">' + U.icon('monitor', 'sm') + '新建工位</button>' +
             '<button class="hero-chip" data-hero="runs" type="button">' + U.icon('activity', 'sm') + '运行中心</button>' +
-            '<button class="hero-chip" data-hero="workspace" type="button">' + U.icon('folder-open', 'sm') + '打开工作区</button>' +
-            '<button class="hero-chip" data-hero="terminal" type="button">' + U.icon('terminal', 'sm') + '本地终端</button>' +
+            (localCap
+              ? '<button class="hero-chip" data-hero="workspace" type="button">' + U.icon('folder-open', 'sm') + '打开工作区</button>' +
+                '<button class="hero-chip" data-hero="terminal" type="button">' + U.icon('terminal', 'sm') + '本地终端</button>'
+              : '<button class="hero-chip" data-hero="workspace" type="button">' + U.icon('folder', 'sm') + '工作区文件</button>') +
           '</div>' +
           '<div class="hero-runs" id="hero-runs"></div>' +
           ((H.env && H.env.llm_configured === false) ? '<div class="hero-warn">' + U.icon('info', 'sm') + ' 还没配置 LLM：点右上角「设置」或用下方向导完成接入。</div>' : '') +
