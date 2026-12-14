@@ -69,6 +69,21 @@ def test_redact_does_not_touch_ordinary_prose():
     assert redact_obj({"summary": "ok", "count": 3}) == {"summary": "ok", "count": 3}
 
 
+def test_redact_keeps_template_variables_but_removes_real_values():
+    clear_secrets()
+    try:
+        # `$POST_TOKEN` / `<TOKEN>` are variable names, not secrets.
+        assert redact_text("curl -H 'Authorization: Bearer $POST_TOKEN'") == \
+            "curl -H 'Authorization: Bearer $POST_TOKEN'"
+        assert redact_text("token=<TOKEN>") == "token=<TOKEN>"
+        # A literal token value is still removed.
+        out = redact_text("POST_TOKEN='509509dae9640a1c9b34cab379d41cb01d"
+                          "64555851abc3a6569f845789671c5d'")
+        assert "509509dae9640a1c" not in out and "[REDACTED]" in out
+    finally:
+        clear_secrets()
+
+
 def test_db_message_and_audit_are_redacted(tmp_path):
     clear_secrets()
     register_secrets(config=_config(), include_env=False)

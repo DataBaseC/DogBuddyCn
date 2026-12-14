@@ -49,6 +49,7 @@ _BEARER_RE = re.compile(r"""(?i)(Authorization\s*:\s*Bearer\s+)(\S+)""")
 _HEADER_RE = re.compile(r"""(?i)(X-(?:Auth|Agent)-Token\s*:\s*)(\S+)""")
 _SK_RE = re.compile(r"""\bsk-[A-Za-z0-9_\-]{16,}\b""")
 _ALREADY_RE = re.compile(r"""^\[REDACTED\]|\*{6,}""")
+_PLACEHOLDER_RE = re.compile(r"""^[$<{(]|^\[?[A-Z_]{3,}\]?$""")
 
 _PATTERNS = (
     (_KV_RE, r"\1" + REDACTED),
@@ -152,9 +153,15 @@ def redact_text(text: Any) -> str:
         if val and val in s:
             s = s.replace(val, REDACTED)
     for pat, repl in _PATTERNS:
-        # Skip values that are already redacted / masked.
-        s = pat.sub(lambda m: m.group(1) + (
-            m.group(2) if _ALREADY_RE.match(m.group(2) or "") else REDACTED), s)
+        # Skip values that are already redacted / masked / template placeholders
+        # (`Bearer $POST_TOKEN`, `token=<TOKEN>`, `token={{X}}`) — redacting a
+        # variable name destroys the command without protecting any secret.
+        def _repl(m: re.Match) -> str:
+            val = m.group(2) or ""
+            if _ALREADY_RE.match(val) or _PLACEHOLDER_RE.match(val):
+                return m.group(0)
+            return m.group(1) + REDACTED
+        s = pat.sub(_repl, s)
     s = _SK_RE.sub(REDACTED, s)
     return s
 
