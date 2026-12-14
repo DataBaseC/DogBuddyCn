@@ -950,6 +950,29 @@ def _download(url: str, dest: Path) -> Path:
     return target
 
 
+def _version_at_commit(app_dir: Path, sha: str) -> str:
+    """Read `dogbuddy.__version__` from a git revision (no checkout)."""
+    try:
+        p = subprocess.run(["git", "show", f"{sha}:dogbuddy/__init__.py"],
+                           cwd=str(app_dir), capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if p.returncode != 0:
+        return ""
+    m = re.search(r"""__version__\s*=\s*["']([^"']+)["']""",
+                  p.stdout.decode("utf-8", "replace"))
+    return m.group(1).strip() if m else ""
+
+
+def _semver(v: str) -> tuple[int, ...]:
+    """Loose semver tuple for downgrade comparison (`0.32.0` > `0.31.0`)."""
+    nums = re.findall(r"\d+", str(v or ""))
+    t = tuple(int(n) for n in nums[:4])
+    if not t:
+        return (0, 0, 0)
+    return t + (0,) * max(0, 3 - len(t))
+
+
 def _update_git(args: argparse.Namespace, app_dir: Path, stamp: str) -> int:
     ref = args.ref or "origin/main"
     current_sha = _git(app_dir, "rev-parse", "HEAD").stdout.strip()
@@ -993,6 +1016,17 @@ def _update_git(args: argparse.Namespace, app_dir: Path, stamp: str) -> int:
     if target_sha == current_sha:
         print(f"已是最新版本（{current_sha[:10]}）。")
         return 0
+
+    # 防误降级：origin/main 可能落后于本地已部署提交（例如离线补丁部署后
+    # GitHub 暂时推不上去）。自动更新只允许同版本或升级；要回滚请显式传
+    # --allow-downgrade 并确认数据库兼容。
+    cur_ver = _version_at_commit(app_dir, current_sha)
+    tgt_ver = _version_at_commit(app_dir, target_sha)
+    if cur_ver and tgt_ver and _semver(tgt_ver) < _semver(cur_ver) and not getattr(args, "allow_downgrade", False):
+        print(f"错误: 目标 {ref} 版本 {tgt_ver} 低于当前 {cur_ver}；拒绝自动降级。")
+        print("    如果确实要回滚：先确认备份/DB 兼容，再显式加 --allow-downgrade。")
+        print("    （也可能只是 GitHub 远端尚未同步最新代码；请先 push 或改用 --from-bundle）")
+        return 1
 
     print(f"==> 切换代码 {current_sha[:10]} -> {target_sha[:10]}")
     checkout = _git(app_dir, "checkout", target_sha)
@@ -1291,6 +1325,8 @@ def main() -> int:
     up.add_argument("--from-bundle", help="offline .tar.gz/.zip bundle to install")
     up.add_argument("--from-url", help="URL of a .tar.gz/.zip bundle to install")
     up.add_argument("--force", action="store_true", help="stash local git changes instead of aborting")
+    up.add_argument("--allow-downgrade", action="store_true",
+                    help="allow installing an older version than the current checkout (rollback)")
     up.add_argument("--no-backup", action="store_true", help="skip the config backup step")
     up.add_argument("--no-restart", action="store_true", help="install only, do not restart the service")
     up.add_argument("--check", action="store_true", help="report the update source and exit")

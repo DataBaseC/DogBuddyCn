@@ -2822,7 +2822,11 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
   llm_configured/features/mcp/hooks；`/api/overview` 增服务端可信统计（24h 成功率、
   今日运行、LLM 调用/成本、启用任务数、待决/审核数）。
 - `scripts/scrub_secrets.py`：存量 DB + 日志脱敏（dry-run/--apply、先在线备份）。
+- 脱敏脚本检测到 `dogbuddy.main` 运行中会拒绝 `--apply`（必须先停服务，避免
+  在线批量改库与重启/恢复竞争；2026-12-14 部署时踩过一次 WAL 删除竞态）。
 - 线上事故凭据（LLM key / web token / web password）已轮换；旧值作废并清理历史。
+- `manage.py update` 增加版本防降级：目标版本低于当前时拒绝（需显式
+  `--allow-downgrade`）；避免 GitHub 远端暂时落后时自动更新把线上降回旧版。
 - AUTO 模式写入仍受工作区边界约束；WindowManager 模式枚举严格校验（BUILD/PLAN/AUTO）。
 
 ### 76.7 能力补齐
