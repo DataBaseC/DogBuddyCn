@@ -2918,3 +2918,16 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
   auto 不放宽边界、PLAN/ServerPanel 保护。
 - `tests/test_frontend_wiring.py` 新增审批 UI 接线断言。
 - 既有 `test_approval*` / `test_server_exec_confirm` / `test_t74_trust_switch` 全部保持通过。
+- 本地全量：**1104 passed / 4 skipped**；`audit_ui --strict`、`rebuild-bundles --check`、
+  指纹测试通过；审批 UI（待决页快捷条 / 批量批准 / 设置卡 / 工位参数与徽标）本地 Playwright 通过。
+
+### 77.5 上线（2026-12-23）
+
+- 线上 `0.33.0` / build `809dd84`（server commit；tree `a158224…`；GitHub `main` `9aa3938` 同 tree）；schema 30。
+- 线上 `approval.mode=auto`；3 个工位（tdshogi-admin/dev/reviewer）`effective_params.approval_mode=auto`；
+  `pending=0`。`escalation_review` 仍为 true（仅 manual 生效，auto 下不参与）。
+- 实测管理员对话「用 server_exec 执行 ls /opt」：**4.6s 返回**、未产生待决；
+  审计：`approval:auto_approved`（`mode=auto`，irreversible=True）→ `tool:server_exec` executed。
+- 线上 Playwright：总览工位卡/工位列表显示「自动审批」徽标，待决页快捷条 active=自动审批，
+  设置页 `approval.mode=auto`，0 console error。
+- 备份：`/var/lib/dogbuddy/backups/pre-033/`（config + online DB）；回滚需同时回退代码/配置/DB。
