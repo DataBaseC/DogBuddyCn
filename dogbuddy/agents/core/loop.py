@@ -703,14 +703,26 @@ class AgentLoop:
         irreversible = bool((tool_result.data or {}).get("irreversible"))
         preview = json.dumps(tc.arguments, ensure_ascii=False)[:300]
         audit = getattr(ctx, "db", None)
+        approval_mode = str((ctx.extra or {}).get("approval_mode") or "manual").strip().lower()
+        if approval_mode not in ("manual", "auto", "full"):
+            approval_mode = "manual"
 
         def _log(action: str) -> None:
             if audit is not None:
                 try:
                     audit.audit("owner", f"approval:{action}",
-                                f"tool={tc.name} irreversible={irreversible} args={preview}")
+                                f"tool={tc.name} irreversible={irreversible} "
+                                f"mode={approval_mode} args={preview}")
                 except Exception:  # noqa: BLE001
                     logger.warning("approval audit failed", exc_info=True)
+
+        # v0.33.0：自动审批 / 全部权限。所有原本需要人工确认的操作（高危、不可逆、
+        # server_exec、full 下的越界写）在这里统一自动放行并写审批审计；
+        # 不再进入逐级路由 / 托管代审 / 待决队列，因此不会卡住等 owner 点按钮。
+        # 安全边界：作用域裁决、AegisServerPanel 文件保护、PLAN 只读仍在 gate 里生效。
+        if approval_mode in ("auto", "full"):
+            _log("auto_approved")
+            return await self.registry.execute(tc.name, tc.arguments, ctx, approved=True)
 
         question = (f"高危操作待审批：{tc.name}\n参数：{preview}\n风险：{reason}\n"
                     f"批准请回复「批准」，拒绝回复「拒绝」。")

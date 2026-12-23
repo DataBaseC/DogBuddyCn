@@ -2865,3 +2865,56 @@ Review 从“只记录”升级到可选的强制闭环；生产仍默认 shadow
 - 部署前运行 `scrub_secrets.py` 清理 3923/3657/502 等历史消息与访问日志；
   轮换 web token/password；恢复巡检任务（修复后的 resume 不再补跑）；创建
   `baipiao-reviewer`（worker_reviewer / /opt/baipiao / PLAN）并配置 review 测试命令。
+
+## 77. 审批策略简化：自动审批 / 全部权限（2026-12-23，`0.33.0`）
+
+### 77.1 问题（线上实测）
+
+12-23 20:21–20:24 的 4 分钟里，管理员对话产生了 **23 次 `approval:approved`**，全部是
+`server_exec`：每次 `ls` / `grep` / `curl` 都要在「待决」里点一次「批准」，人一离开就卡住
+（`_AdminGate` 对 server_exec 一律 needs_confirm；worker 侧则每次走逐级审批/托管代审/待决）。
+同时「设置 → 审批设置」卡片只写不读：`ConfigService.dump()` 只回 `report.default_strategy`，
+`approval.allowlist` / `escalation_review` 保存后永远读不回来，用户只能靠猜或改库。
+
+### 77.2 方案：一条显式策略，而不是维护清单/正则
+
+新增 `approval.mode`（DB `approval.mode` 优先，YAML `approval:` 回退）：
+
+| mode | 行为 |
+|---|---|
+| `manual`（默认） | 维持现状：危险/不可逆/宿主机命令 → 逐级审批/托管代审/待决人工点批准 |
+| `auto`（自动审批） | 所有原本需要确认的操作自动放行并写 `approval:auto_approved` 审计（含不可逆、`server_exec`）；工作区边界、PLAN 只读、无人值守 AUTO 限制、ServerPanel 文件保护、作用域裁决不变 |
+| `full`（全部权限） | = auto + shell 越界 + 文件工具（read/write/edit/glob/grep）越界 + 允许无人值守 AUTO；**仍**禁止改 ServerPanel 文件、越权作用域、绕过 PLAN 只读 |
+
+实现：
+- `PermissionGate`：`auto/full` 时把确认类操作统一返回 `needs_confirm`，由 `AgentLoop._approval_flow`
+  **优先**自动放行并审计（不再进 router/reviewer/待决）；`full` 额外放开工作区外写（`confirmed` 重放）、
+  无人值守 AUTO；ServerPanel 与 PLAN 红线前置。
+- `_AdminGate` 保持"每次 server_exec 都要确认"的门；自动审批在 loop 侧放行并留痕，因此管理员
+  与员工共用一套策略，不会误伤管理员手动模式的安全性。
+- `approval_mode` 加入 `WINDOW_PARAM_KEYS` / `effective_params`（默认空 = 继承全局）；工位/项目可覆盖；
+  `WindowManager.params_for` 注入解析后的值，`WindowManager._execute` 写入 `ctx.extra["approval_mode"]`。
+- `AgentLoop._approval_flow`：`auto/full` 在逐级路由/托管代审/问 owner 之前自动重放，审计 detail 带 `mode=`。
+- `shell_guard.is_elevated`：`trust=elevated` **或** `approval_mode=full` 才允许越界 shell；
+  `file_ops` / `search_ops` 的 workspace resolver 仅在 `full` 放行越界（PLAN 写拦截在 gate 先发生）。
+- `ConfigService.dump()` 暴露 `approval.mode / allowlist / escalation_review`（修复设置卡只写不读），
+  未写 DB 时回退 YAML `approval:` 默认。
+- 安全：`auto/full` 均留审计；`full` 需要 UI 二次确认；ServerPanel 文件、作用域、PLAN 只读仍是硬拒绝。
+
+### 77.3 前端
+
+- 设置 → 审批设置：顶部新增「审批策略」下拉（人工审批 / 自动审批 / 全部权限）+ 当前策略提示；
+  放行清单与托管代审收进「高级（仅人工审批模式生效）」折叠区，不再让用户先填正则清单。
+- 待决事项页：顶部新增策略快捷条（当前策略徽标 + 三个一键切换按钮），**待审批条目可一键
+  「批准全部待审批（N）」**；切换 full 时弹二次确认；普通提问类待决不会被批量误批。
+- 工位：新建工位表单新增「审批策略」；工位参数面板新增审批策略行（跟随全局/人工/自动/全部权限）；
+  工位卡片与详情显示「自动审批」/「全部权限」徽标（effective_params 解析后）。
+- 修复设置卡「只写不读」后，保存刷新仍能看到真实生效值。
+
+### 77.4 测试
+
+- 新增 `tests/test_approval_modes.py`（10 条）：配置解析/覆盖、dump、WindowManager 注入、
+  gate 边界与红线、loop 自动审批审计、管理员 `_AdminGate` + auto、full shell/文件越界、
+  auto 不放宽边界、PLAN/ServerPanel 保护。
+- `tests/test_frontend_wiring.py` 新增审批 UI 接线断言。
+- 既有 `test_approval*` / `test_server_exec_confirm` / `test_t74_trust_switch` 全部保持通过。

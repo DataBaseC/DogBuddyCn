@@ -1447,10 +1447,23 @@
   }
   /* 信任级徽标：params.trust == "elevated" → 金色 ELEVATED，否则「常规」 */
   function trustBadge(w) {
-    var trust = w && w.params && w.params.trust;
+    var trust = (w && (w.trust || (w.params && w.params.trust))) || 'normal';
     return trust === 'elevated'
       ? '<span class="badge badge-gold" title="信任级 elevated：可执行高危命令（仍需审批）">ELEVATED</span>'
       : '<span class="badge badge-grey" title="信任级：常规">常规</span>';
+  }
+  /* 审批策略徽标（v0.33.0）：effective_params 已解析工位/项目/全局；manual 不额外占位 */
+  function approvalBadge(w) {
+    var mode = (w && w.approval_mode) ||
+      (w && w.effective_params && w.effective_params.approval_mode) ||
+      (w && w.params && w.params.approval_mode) || '';
+    if (mode === 'auto') {
+      return '<span class="badge badge-gold" title="审批策略：自动审批（所有确认类操作自动放行，写审计）">自动审批</span>';
+    }
+    if (mode === 'full') {
+      return '<span class="badge badge-red" title="审批策略：全部权限（自动审批 + 越界 + 无人值守 AUTO）">全部权限</span>';
+    }
+    return '';
   }
 
   /* ============================================================
@@ -1551,7 +1564,7 @@
           '<div class="win-card-badges">' +
           '<span class="badge badge-blue">' + U.esc(w.role || 'worker') + '</span>' +
           '<span class="badge badge-violet">' + U.esc(w.mode || 'BUILD') + '</span>' +
-          trustBadge(w) +
+          trustBadge(w) + approvalBadge(w) +
           (w.model ? '<span class="badge badge-grey mono">' + U.esc(w.model) + '</span>' : '') +
           '</div>' +
           '<div class="win-card-task"><b>当前</b>' + U.esc(w.current_task || '空闲待命') + '</div>' +
@@ -1677,7 +1690,7 @@
           (w.model ? '' : '（继承）') + '</div>' +
           '</div>' +
           (key === 'running' || key === 'busy' ? '<span class="badge badge-blue">运行</span>' : '') +
-          trustBadge(w) +
+          trustBadge(w) + approvalBadge(w) +
           '</div>';
       }).join('');
       U.$$('.win-item', host).forEach(function (item) {
@@ -1928,7 +1941,7 @@
         '<div><div class="win-detail-title">' + statusDot(w.status) + U.esc(w.name) +
         '<span class="badge ' + (isPaused ? 'badge-violet' : 'badge-green') +
         '" id="win-status-badge">' +
-        U.esc(statusLabel(w.status)) + '</span>' + trustBadge(w) + '</div>' +
+        U.esc(statusLabel(w.status)) + '</span>' + trustBadge(w) + approvalBadge(w) + '</div>' +
         '<div class="card-sub" style="margin-top:4px">' + U.esc(w.workspace_path || '') + '</div></div>' +
         '<div class="win-detail-actions">' +
         /* v0.10.39：工作区入口（owner："挨个翻文件夹找成果太麻烦"） */
@@ -2613,6 +2626,15 @@
           '<div class="field"><span class="field-label">模式</span>' +
           '<select class="select" id="nw-mode"><option>BUILD</option><option>PLAN</option><option>AUTO</option></select>' +
           '</div></div>' +
+          '<div class="field"><span class="field-label">审批策略</span>' +
+          '<select class="select" id="nw-approval">' +
+          '<option value="">跟随全局（默认人工审批）</option>' +
+          '<option value="manual">人工审批（每次点待决）</option>' +
+          '<option value="auto">自动审批（不再问，写审计）</option>' +
+          '<option value="full">全部权限（自动 + 越界 + 无人值守 AUTO）</option>' +
+          '</select>' +
+          '<div class="hint">“自动审批”会放行危险/不可逆命令与宿主机 server_exec；' +
+          '“全部权限”还会放开 shell/文件越界与无人值守 AUTO。PLAN 只读与 ServerPanel 文件保护不变。</div></div>' +
           '<div class="field"><span class="field-label">工作区路径（可选）</span>' +
           '<input class="input" id="nw-ws" placeholder="留空则使用默认工作区"></div>' +
           '<div class="set-two">' +
@@ -2671,6 +2693,8 @@
                 params.compact_threshold = thr;
               }
               if (ctxRaw !== '') params.max_context_tokens = Number(ctxRaw);
+              var apprVal = body.querySelector('#nw-approval').value;
+              if (apprVal) params.approval_mode = apprVal;
               if (Object.keys(params).length) payload.params = params;
               A.windows.create(payload).then(function () {
                 U.toast('success', '工位已创建');
@@ -6657,9 +6681,31 @@
         ? '<div class="param-group-title">重试（retry）</div>' : '';
       return head + rowHTML(w, f);
     }).join('');
+    var apprOverride = (w.params || {}).approval_mode || '';
+    var apprSrc = (w.param_sources || {}).approval_mode || (apprOverride ? 'window' : 'inherited');
+    var apprRow =
+      '<div class="param-row" data-field-row="approval_mode">' +
+      '<div class="param-row-label">' +
+      '<span class="param-name">审批策略</span>' +
+      '<span class="hint">跟随全局 approval.mode；auto=自动审批所有确认类操作，' +
+      'full=全部权限（自动审批 + shell/文件越界 + 无人值守 AUTO）。' +
+      'PLAN 只读与 ServerPanel 文件保护仍然生效。</span></div>' +
+      '<div class="param-row-input">' +
+      '<select class="select" data-field="approval_mode">' +
+      '<option value="">跟随全局</option>' +
+      '<option value="manual"' + (apprOverride === 'manual' ? ' selected' : '') + '>人工审批</option>' +
+      '<option value="auto"' + (apprOverride === 'auto' ? ' selected' : '') + '>自动审批</option>' +
+      '<option value="full"' + (apprOverride === 'full' ? ' selected' : '') + '>全部权限</option>' +
+      '</select></div>' +
+      '<div class="param-row-side">' + sourceBadge(apprSrc) +
+      (apprSrc === 'window'
+        ? '<button type="button" class="btn btn-ghost btn-sm param-reset" data-reset="approval_mode" ' +
+          'title="删掉本行覆盖，回落继承值">恢复继承</button>'
+        : '') +
+      '</div></div>';
     return '<p class="hint param-tip">只把被你改过的键存为工位覆盖，没动过的键保持继承；' +
       '「恢复继承」或清空输入框 = 删掉该键覆盖。保存采用整体替换语义。</p>' +
-      '<div class="param-panel">' + rows + '</div>';
+      '<div class="param-panel">' + apprRow + rows + '</div>';
   }
 
   /**
@@ -6701,6 +6747,17 @@
       var r = validateField(field, raw);
       if (!r.ok) return { ok: false, msg: r.msg };
       if (r.value !== original) setOverride(params, field.key, r.value);
+    }
+    /* v0.33.0：审批策略（非数字，单独处理；空 = 继承全局） */
+    var apprSel = body.querySelector('[data-field="approval_mode"]');
+    if (apprSel && apprSel.tagName === 'SELECT') {
+      var apprVal = String(apprSel.value || '').trim();
+      var apprOrig = params.approval_mode;
+      if (apprVal === '') {
+        if (apprOrig !== undefined) delete params.approval_mode;
+      } else if (apprVal !== apprOrig) {
+        params.approval_mode = apprVal;
+      }
     }
     return { ok: true, params: params };
   }
@@ -6875,6 +6932,9 @@
     /** @type {Object.<string,string>} 工位 id → 名称 */
     names: {},
     loaded: false,
+    /** @type {'manual'|'auto'|'full'} 当前审批策略（approval.mode） */
+    mode: 'manual',
+    modeLoaded: false,
 
     /* ---------------- 工位名解析 ---------------- */
 
@@ -6922,12 +6982,141 @@
         Decisions.loaded = true;
         Decisions.updateBadge((res[0] && res[0].pending_count) || pendingRes.length);
         Decisions.render();
+        Decisions.loadMode();
       }).catch(function (e) {
         if (host) {
           host.innerHTML = '<div class="empty"><div class="empty-title">加载失败</div>' +
             '<div class="empty-desc">' + U.esc(e && e.message ? e.message : e) + '</div></div>';
         }
       });
+    },
+
+    /* ---------------- 审批策略快捷条（v0.33.0） ---------------- */
+
+    modeName: function (m) {
+      return { manual: '人工审批', auto: '自动审批', full: '全部权限' }[m] || '人工审批';
+    },
+
+    modeDesc: function (m) {
+      return {
+        manual: '命中危险/不可逆/宿主机命令会进入下方待决，需要你点批准。',
+        auto: '所有确认类操作自动放行并写审计，不再产生审批待决；工作区边界、PLAN 只读与 ServerPanel 保护仍在。',
+        full: '自动审批 + shell/文件工具越界 + 无人值守 AUTO；PLAN 只读、ServerPanel 文件保护与作用域裁决仍在。'
+      }[m] || '';
+    },
+
+    /** 拉取 approval.mode（失败静默按 manual 展示，绝不阻塞待决列表）。 */
+    loadMode: function () {
+      return A.config.get().then(function (raw) {
+        var cfg = (raw && raw.config) || raw || {};
+        var m = String(cfg['approval.mode'] || 'manual').toLowerCase();
+        Decisions.mode = ['manual', 'auto', 'full'].indexOf(m) >= 0 ? m : 'manual';
+        Decisions.modeLoaded = true;
+        Decisions.renderAutoBar();
+      }).catch(function () {
+        Decisions.renderAutoBar();
+      });
+    },
+
+    /** 渲染「审批策略」快捷条 + 待审批一键放行。 */
+    renderAutoBar: function () {
+      var host = document.getElementById('dec-auto-bar');
+      if (!host) return;
+      var mode = Decisions.mode || 'manual';
+      var approvals = Decisions.pending.filter(function (d) { return Decisions.isApproval(d); });
+      var badge = mode === 'manual' ? 'badge-grey' : (mode === 'auto' ? 'badge-gold' : 'badge-red');
+      var modeBtn = function (m, label, cls) {
+        return '<button type="button" class="btn ' + cls + ' btn-sm dec-auto-btn' +
+          (mode === m ? ' active' : '') + '" data-auto-mode="' + m + '">' + label + '</button>';
+      };
+      host.innerHTML =
+        '<div class="dec-auto-card' + (mode === 'manual' ? '' : ' dec-auto-on') + '">' +
+          '<div class="dec-auto-main">' +
+            '<div class="dec-auto-title">' + U.icon('shield', 'sm') + '审批策略：' +
+              '<span class="badge ' + badge + '">' + Decisions.modeName(mode) + '</span></div>' +
+            '<div class="dec-auto-desc">' + U.esc(Decisions.modeDesc(mode)) + '</div>' +
+          '</div>' +
+          '<div class="dec-auto-actions">' +
+            modeBtn('manual', '人工审批', 'btn-ghost') +
+            modeBtn('auto', '自动审批', 'btn-soft') +
+            modeBtn('full', '全部权限', 'btn-danger') +
+            (approvals.length
+              ? '<button type="button" class="btn btn-primary btn-sm" data-approve-all>' +
+                U.icon('check', 'sm') + '批准全部待审批（' + approvals.length + '）</button>'
+              : '') +
+          '</div>' +
+        '</div>';
+      U.$$('[data-auto-mode]', host).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var m = b.getAttribute('data-auto-mode');
+          if (m === Decisions.mode) return;
+          Decisions.setMode(m, b);
+        });
+      });
+      var allBtn = U.$('[data-approve-all]', host);
+      if (allBtn) allBtn.addEventListener('click', function () { Decisions.approveAll(allBtn); });
+    },
+
+    /** 切换审批策略；full 需要二次确认。 */
+    setMode: function (mode, btn) {
+      if (['manual', 'auto', 'full'].indexOf(mode) < 0) return;
+      var doSet = function () {
+        U.$$('.dec-auto-btn').forEach(function (x) { x.disabled = true; });
+        A.config.set('approval.mode', mode).then(function () {
+          Decisions.mode = mode;
+          Decisions.modeLoaded = true;
+          var appr = (global.DogBuddyViews || {}).Approval;
+          if (appr) appr.mode = mode;
+          U.toast('success', '审批策略已切换为：' + Decisions.modeName(mode));
+          Decisions.renderAutoBar();
+        }).catch(function (e) {
+          U.$$('.dec-auto-btn').forEach(function (x) { x.disabled = false; });
+          U.toast('error', '切换失败：' + (e && e.message ? e.message : e));
+        });
+      };
+      if (mode === 'full' && U.confirm) {
+        U.confirm({
+          title: '开启「全部权限」？',
+          danger: true,
+          okLabel: '确认开启',
+          text: '之后危险/不可逆/宿主机命令自动放行，shell/文件工具可越界，无人值守 AUTO 也可执行。' +
+                '每次自动放行写审计；PLAN 只读、ServerPanel 文件保护与作用域裁决仍然生效。'
+        }).then(function (ok) { if (ok) doSet(); });
+        return;
+      }
+      doSet();
+    },
+
+    /** 一键批准当前所有"审批类"待决（不误批普通提问）。 */
+    approveAll: function (btn) {
+      var approvals = Decisions.pending.filter(function (d) { return Decisions.isApproval(d); });
+      if (!approvals.length) return;
+      var go = function () {
+        if (btn) { btn.disabled = true; btn.textContent = '批准中…'; }
+        var chain = Promise.resolve();
+        var ok = 0;
+        approvals.forEach(function (d) {
+          chain = chain.then(function () {
+            return A.decisions.answer(d.id, '批准').then(function () { ok += 1; });
+          });
+        });
+        chain.then(function () {
+          U.toast('success', '已批准 ' + ok + ' 条待审批事项');
+        }).catch(function (e) {
+          U.toast('warn', '部分批准失败（已批准 ' + ok + ' 条）：' + (e && e.message ? e.message : e));
+        }).then(function () {
+          return Decisions.load();
+        });
+      };
+      if (U.confirm) {
+        U.confirm({
+          title: '批准全部待审批（' + approvals.length + ' 条）？',
+          okLabel: '全部批准',
+          text: '会逐条提交「批准」；普通提问类待决不受影响。'
+        }).then(function (yes) { if (yes) go(); });
+      } else {
+        go();
+      }
     },
 
     /* ---------------- 红点 ---------------- */
@@ -7076,6 +7265,7 @@
       }
 
       Decisions.bind();
+      Decisions.renderAutoBar();
     },
 
     /* ---------------- 交互（每次 render 后重绑，幂等） ---------------- */
@@ -7225,6 +7415,7 @@
           if (emptyNode) Decisions.render();
           else host.insertAdjacentHTML('afterbegin', Decisions.card(d));
           Decisions.bind();
+          Decisions.renderAutoBar();
         }
       } else {
         Decisions.load(); /* payload 不全：整页刷新兜底 */
@@ -8075,14 +8266,14 @@
 /* ==== js/views-approval.js ==== */
 /* ============================================================
    DogBuddyCn 控制台 · views-approval.js
-   审批设置（高危命令审批，ROADMAP T4）：
-   —— 放行清单（approval.allowlist：每条 = 一条允许的 shell 命令前缀/模式）
-   —— 托管代审开关（approval.escalation_review：管理员托管模式，派独立 LLM 审查）
+   审批设置（高危命令审批，ROADMAP T4 / v0.33.0）：
+   —— 审批策略 approval.mode：manual（人工审批）/ auto（自动审批）/ full（全部权限）
+   —— 放行清单 approval.allowlist（仅人工审批模式生效）
+   —— 托管代审 approval.escalation_review（仅人工审批模式生效）
    以「设置卡片」形式挂进设置视图（同 views-profiles.js 的注入模式）。
-   后端契约（后端并行开发中，字段以此为准）：
-     GET  /api/config                → 配置键值（兼容 {config:{...}} 包装 / 平铺两种形状）
+   后端契约：
+     GET  /api/config                → {config: {...}}（approval.* 已暴露）
      POST /api/config {key, value}   → 写单键（对应 ConfigService.set(key,value)）
-   读到的形状不确定时按「取不到 = 默认值」降级，绝不让审批卡拖垮设置页。
    ============================================================ */
 (function (global) {
   'use strict';
@@ -8091,12 +8282,28 @@
 
   var KEY_ALLOWLIST = 'approval.allowlist';
   var KEY_ESCALATION = 'approval.escalation_review';
+  var KEY_MODE = 'approval.mode';
+  var MODES = ['manual', 'auto', 'full'];
+
+  var MODE_NAMES = {
+    manual: '人工审批',
+    auto: '自动审批',
+    full: '全部权限'
+  };
+
+  var MODE_DESC = {
+    manual: '默认。危险命令、不可逆命令、宿主机 server_exec 会进入「待决」，由你点批准/拒绝。',
+    auto: '所有确认类操作自动放行（含不可逆命令与 server_exec），不再进入待决；工作区边界、PLAN 只读、ServerPanel 文件保护仍生效。每次自动放行都会写审批审计。',
+    full: '自动审批 + 允许 shell/文件工具越界 + 允许无人值守 AUTO；PLAN 只读、ServerPanel 文件保护与作用域裁决仍然生效。请仅在完全信任该环境时使用。'
+  };
 
   var Approval = {
-    /** @type {Array<string>} 放行清单（允许执行、免审批的 shell 命令前缀/模式） */
+    /** @type {Array<string>} 放行清单（仅 manual 生效） */
     allowlist: [],
-    /** @type {boolean} 托管代审开关（true = 管理员托管模式） */
+    /** @type {boolean} 托管代审开关（仅 manual 生效） */
     escalationReview: false,
+    /** @type {'manual'|'auto'|'full'} 审批策略 */
+    mode: 'manual',
     /** @type {boolean} 配置是否已从后端读到（读不到保持默认值） */
     loaded: false,
 
@@ -8104,11 +8311,10 @@
 
     /**
      * 从 GET /api/config 的原始响应里取一个配置键。
-     * 兼容形状：{config:{key:value,...}} / {values:{...}} / 平铺 {key:value} /
-     * {keys:[{key,value}]}；取不到返回 undefined。
-     * @param {*} raw GET /api/config 的原始响应
-     * @param {string} key 配置键（如 approval.allowlist）
-     * @returns {*} 键对应值（取不到为 undefined）
+     * 兼容形状：{config:{key:value,...}} / {values:{...}} / 平铺 / {keys:[{key,value}]}。
+     * @param {*} raw
+     * @param {string} key
+     * @returns {*}
      */
     pick: function (raw, key) {
       if (!raw || typeof raw !== 'object') return undefined;
@@ -8126,23 +8332,28 @@
       return undefined;
     },
 
-    /**
-     * 把 allowlist 值规整成字符串数组（数组原样去空；字符串按行拆）。
-     * @param {*} v 原始值
-     * @returns {Array<string>} 字符串数组
-     */
     normList: function (v) {
       var arr = Array.isArray(v) ? v : (typeof v === 'string' ? v.split('\n') : []);
       return arr.map(function (s) { return String(s).trim(); })
         .filter(function (s) { return !!s; });
     },
 
+    normMode: function (v) {
+      var m = String(v || '').trim().toLowerCase();
+      return MODES.indexOf(m) >= 0 ? m : 'manual';
+    },
+
+    modeName: function (m) {
+      return MODE_NAMES[Approval.normMode(m)] || '人工审批';
+    },
+
     /**
      * 拉取 approval.* 配置（失败静默用默认值，永不 reject）。
-     * @returns {Promise<void>} 完成即 resolve
+     * @returns {Promise<void>}
      */
     load: function () {
       return A.config.get().then(function (raw) {
+        Approval.mode = Approval.normMode(Approval.pick(raw, KEY_MODE));
         Approval.allowlist = Approval.normList(Approval.pick(raw, KEY_ALLOWLIST));
         var esc = Approval.pick(raw, KEY_ESCALATION);
         Approval.escalationReview = esc === true || esc === 'true' || esc === 1;
@@ -8156,25 +8367,43 @@
     /* ---------------- 卡片模板（由 views-settings.js 注入） ---------------- */
 
     /**
-     * 审批设置卡片 HTML：放行清单编辑 + 托管代审开关。
-     * @returns {string} 卡片 HTML
+     * 审批设置卡片 HTML：审批策略 + 高级（放行清单 / 托管代审）。
+     * @returns {string}
      */
     cardHTML: function () {
+      var m = Approval.mode;
       return '<div class="card set-card" data-group="approval">' +
         '<div class="set-card-head"><span class="set-card-icon">' + U.icon('shield', 'sm') + '</span>' +
-        '<div><h3>审批设置</h3><p>高危命令审批 · 放行清单 · 托管代审</p></div></div>' +
+        '<div><h3>审批设置</h3><p>人工审批 / 自动审批 / 全部权限 · 放行清单 · 托管代审</p></div></div>' +
         '<div class="set-card-body">' +
+        '<div class="field"><span class="field-label">审批策略（approval.mode）</span>' +
+        '<select class="select" id="appr-mode">' +
+        '<option value="manual"' + (m === 'manual' ? ' selected' : '') + '>人工审批（默认）</option>' +
+        '<option value="auto"' + (m === 'auto' ? ' selected' : '') + '>自动审批（推荐：不再问，全部留审计）</option>' +
+        '<option value="full"' + (m === 'full' ? ' selected' : '') + '>全部权限（自动审批 + 越界 + 无人值守 AUTO）</option>' +
+        '</select>' +
+        '<div class="hint" id="appr-mode-desc">' + U.esc(MODE_DESC[m] || MODE_DESC.manual) + '</div></div>' +
+        '<div class="appr-warn" id="appr-warn">' +
+        '<b>当前策略：' + U.esc(MODE_NAMES[m] || '人工审批') + '</b> · ' +
+        (m === 'manual'
+          ? '命中危险/不可逆/宿主机命令时进入「待决」，需要人工点批准。'
+          : '不再进入待决，自动放行并写 <code>approval:auto_approved</code> 审计。' +
+            (m === 'full' ? ' full 额外允许 shell/文件越界与无人值守 AUTO。' : '')) +
+        '</div>' +
+        '<details class="appr-adv"' + (m === 'manual' ? ' open' : '') + '>' +
+        '<summary>高级：放行清单 / 托管代审（仅人工审批模式生效）</summary>' +
+        '<div class="appr-adv-body">' +
         '<div class="field"><span class="field-label">放行清单（approval.allowlist）</span>' +
-        '<textarea class="textarea mono" id="appr-allowlist" rows="5" ' +
+        '<textarea class="textarea mono" id="appr-allowlist" rows="4" ' +
         'placeholder="每行一条允许的 shell 命令前缀 / 模式，例如：&#10;git status&#10;ls&#10;npm run build"></textarea>' +
-        '<div class="hint">每条 = 一条允许的 shell 命令前缀/模式。命中放行清单的命令免审批直接执行；' +
-        '清单之外的非常规命令会进入「待决」等你审批。</div></div>' +
+        '<div class="hint">仅 manual 模式生效：命中清单的命令免审批（需工位 trust=elevated）。' +
+        'auto/full 模式已经自动放行，无需维护清单。</div></div>' +
         '<div class="set-row appr-esc-row">' +
         '<div><span class="field-label">托管代审（approval.escalation_review）</span>' +
-        '<div class="hint">开启后非常规命令先由独立审查代理把关；不可逆命令永远需要你亲自批准。</div></div>' +
+        '<div class="hint">仅 manual 模式生效：非常规命令先由独立审查代理把关；不可逆命令仍需要你亲自批准。</div></div>' +
         '<label class="switch"><input type="checkbox" id="appr-esc"' +
         (Approval.escalationReview ? ' checked' : '') + '><i></i></label>' +
-        '</div>' +
+        '</div></div></details>' +
         (Approval.loaded ? '' :
           '<div class="hint appr-offline">⚠ 未读到后端 /api/config 当前值，展示的是默认值；保存后即按新值生效。</div>') +
         '</div>' +
@@ -8185,44 +8414,85 @@
 
     /* ---------------- 交互 ---------------- */
 
-    /**
-     * 绑定保存按钮（每次卡片渲染后调用，幂等）。
-     * @returns {void}
-     */
+    refreshHint: function () {
+      var sel = document.getElementById('appr-mode');
+      var desc = document.getElementById('appr-mode-desc');
+      var warn = document.getElementById('appr-warn');
+      if (!sel) return;
+      var m = Approval.normMode(sel.value);
+      if (desc) desc.textContent = MODE_DESC[m] || MODE_DESC.manual;
+      if (warn) {
+        warn.innerHTML = '<b>当前策略：' + U.esc(MODE_NAMES[m]) + '</b> · ' +
+          (m === 'manual'
+            ? '命中危险/不可逆/宿主机命令时进入「待决」，需要人工点批准。'
+            : '不再进入待决，自动放行并写 <code>approval:auto_approved</code> 审计。' +
+              (m === 'full' ? ' full 额外允许 shell/文件越界与无人值守 AUTO。' : ''));
+      }
+    },
+
     bind: function () {
       var ta = document.getElementById('appr-allowlist');
       if (ta) ta.value = Approval.allowlist.join('\n');
+      var sel = document.getElementById('appr-mode');
+      if (sel) {
+        sel.value = Approval.mode;
+        sel.addEventListener('change', Approval.refreshHint);
+      }
+      Approval.refreshHint();
       var btn = document.getElementById('appr-save');
       if (btn) btn.addEventListener('click', function () { Approval.save(btn); });
     },
 
-    /**
-     * 保存两项配置：先写 allowlist，再写 escalation 开关（逐键 POST /api/config）。
-     * @param {HTMLButtonElement} btn 保存按钮（置灰防重复提交）
-     * @returns {void}
-     */
+    /** 写配置（逐键 POST /api/config），返回 Promise */
+    _persist: function (mode, list, esc) {
+      return A.config.set(KEY_MODE, mode).then(function () {
+        return A.config.set(KEY_ALLOWLIST, list);
+      }).then(function () {
+        return A.config.set(KEY_ESCALATION, esc);
+      });
+    },
+
     save: function (btn) {
       var ta = document.getElementById('appr-allowlist');
       var sw = document.getElementById('appr-esc');
+      var sel = document.getElementById('appr-mode');
       var list = Approval.normList(ta ? ta.value : '');
       var esc = !!(sw && sw.checked);
-      if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-      A.config.set(KEY_ALLOWLIST, list).then(function () {
-        return A.config.set(KEY_ESCALATION, esc);
-      }).then(function () {
-        Approval.allowlist = list;
-        Approval.escalationReview = esc;
-        Approval.loaded = true;
-        U.toast('success', '审批设置已保存（放行 ' + list.length + ' 条 · 托管代审' +
-          (esc ? '开' : '关') + '）');
-      }).catch(function (e) {
-        U.toast('error', '保存失败：' + (e && e.message ? e.message : e));
-      }).then(function () {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = U.icon('save', 'sm') + '保存审批设置';
-        }
-      });
+      var mode = Approval.normMode(sel ? sel.value : Approval.mode);
+      var wasMode = Approval.mode;
+
+      var doSave = function () {
+        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+        Approval._persist(mode, list, esc).then(function () {
+          Approval.allowlist = list;
+          Approval.escalationReview = esc;
+          Approval.mode = mode;
+          Approval.loaded = true;
+          U.toast('success', '审批设置已保存：' + Approval.modeName(mode) +
+            '（放行 ' + list.length + ' 条；仅 manual 生效）');
+          var warn = document.getElementById('appr-warn');
+          if (warn) Approval.refreshHint();
+        }).catch(function (e) {
+          U.toast('error', '保存失败：' + (e && e.message ? e.message : e));
+        }).then(function () {
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = U.icon('save', 'sm') + '保存审批设置';
+          }
+        });
+      };
+
+      if (mode === 'full' && wasMode !== 'full' && U.confirm) {
+        U.confirm({
+          title: '开启「全部权限」？',
+          danger: true,
+          okLabel: '确认开启',
+          text: '开启后：危险/不可逆/宿主机命令自动放行，shell 与文件工具可越界，无人值守 AUTO 也可执行。' +
+                '每次自动放行会写审计；PLAN 只读、ServerPanel 文件保护与作用域裁决仍然生效。'
+        }).then(function (ok) { if (ok) doSave(); });
+        return;
+      }
+      doSave();
     }
   };
 

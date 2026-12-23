@@ -131,6 +131,15 @@ class McpConfig(BaseModel):
     required_scope: str = "system"
 
 
+class ApprovalConfig(BaseModel):
+    """Manual-approval policy. DB config keys (`approval.*`) override YAML."""
+    #: manual = 人工审批（默认，现状）; auto = 自动批准一切确认类操作;
+    #: full = auto + shell/文件越界 + 无人值守 AUTO（仍禁 ServerPanel 文件与越权作用域）
+    mode: str = "manual"
+    allowlist: list[str] = Field(default_factory=list)
+    escalation_review: bool = False
+
+
 class HookConfig(BaseModel):
     """User-configurable event hook (webhook or shell command)."""
     name: str = ""
@@ -213,6 +222,7 @@ class AppConfig(BaseModel):
     panel: PanelConfig = Field(default_factory=PanelConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    approval: ApprovalConfig = Field(default_factory=ApprovalConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
     hooks: list[HookConfig] = Field(default_factory=list)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
@@ -236,12 +246,14 @@ class AppConfig(BaseModel):
     # ---- per-window parameter resolution (Batch 1 / ROADMAP T1.1) ----
     #: every parameter a window may override; anything else in window.params is ignored
     #: `trust` (T4.2): "normal" | "elevated" — elevated may run allowlisted danger
+    #: `approval_mode` (v0.33.0): "" = inherit global `approval.mode`; manual | auto | full
     #: `task_timeout`（v11）：cron 单轮等待上限。**此前漏在这个白名单里**，于是
     #: 通过 API/项目层设的 task_timeout 会被 `effective_params()` 静默丢弃，
     #: `WindowManager._wait_timeout()` 永远退回 1800s —— 用户设的 15s 形同无效。
     WINDOW_PARAM_KEYS: ClassVar[tuple[str, ...]] = (
         "max_context_tokens", "compact_threshold", "temperature",
-        "request_timeout", "max_iterations", "task_timeout", "retry", "trust")
+        "request_timeout", "max_iterations", "task_timeout", "retry", "trust",
+        "approval_mode")
 
     def effective_params(self, window: Any = None, profile: str | None = None,
                          project: Any = None) -> dict[str, Any]:
@@ -276,6 +288,7 @@ class AppConfig(BaseModel):
             "task_timeout": 1800.0,
             "retry": retry_dump,
             "trust": "normal",
+            "approval_mode": "",
         }
         for layer in (project, window):
             overrides = self._layer_params(layer)

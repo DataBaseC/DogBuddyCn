@@ -67,6 +67,11 @@ paths:
 notify:                            # outbound reports; empty → console channel (admin chat)
   channels: []                     # [{type: webhook, url: "...", name: "ops"}, {type: console}]
 
+approval:                          # manual approval policy (DB `approval.*` overrides; UI: 设置 → 审批设置)
+  mode: manual                     # manual（默认人工审批）| auto（自动审批所有确认类操作）| full（全部权限）
+  allowlist: []                    # 仅 manual 生效：免审批的 shell 命令前缀/正则（需 trust=elevated）
+  escalation_review: false         # 仅 manual 生效：托管代审（独立 LLM 审查，不可逆仍问人）
+
 mcp:                               # external MCP servers (stdio). Admin calls them via mcp_call.
   enabled: false
   servers: []                      # [{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/opt/baipiao"]}]

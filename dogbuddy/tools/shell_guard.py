@@ -372,9 +372,14 @@ def dynamic_notes(command: str) -> list[dict[str, Any]]:
 
 
 def is_elevated(ctx: Any) -> bool:
-    """工位信任级是否为 elevated（T7.4 的放行条件）。"""
+    """工位信任级是否为 elevated（T7.4 的放行条件）。
+
+    v0.33.0：`approval_mode=full`（全部权限）等价于 shell 越界放行；仍需通过
+    PermissionGate 的自动审批（审计 `approval:auto_approved`）。
+    """
     extra = getattr(ctx, "extra", None) or {}
-    return str(extra.get("trust", "")).strip().lower() == "elevated"
+    return (str(extra.get("trust", "")).strip().lower() == "elevated"
+            or str(extra.get("approval_mode", "")).strip().lower() == "full")
 
 
 def refusal_message(risks: list[dict[str, Any]], workspace: str,

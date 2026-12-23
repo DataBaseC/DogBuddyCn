@@ -212,6 +212,20 @@ def create_app(svc: WebServices) -> FastAPI:
             "router": (svc.router.health() if getattr(svc, "router", None) else None),
             # v0.24.0：Review Shadow
             "review": (svc.review.health() if getattr(svc, "review", None) else None),
+            # v0.33.0：审批策略（manual / auto / full）—— 自动审批是否开启一眼可见
+            "approval": {
+                "mode": (
+                    svc.config.get("approval.mode", None)
+                    if getattr(svc, "config", None) is not None else None
+                ) or getattr(getattr(cfg, "approval", None), "mode", "manual"),
+                "allowlist": len(list(
+                    (svc.config.get("approval.allowlist", []) if getattr(svc, "config", None) else [])
+                    or [])),
+                "escalation_review": bool(
+                    svc.config.get("approval.escalation_review", False)
+                    if getattr(svc, "config", None) is not None else
+                    getattr(getattr(cfg, "approval", None), "escalation_review", False)),
+            },
             # v0.32.0：MCP 桥接状态（启用了几个 server / 发现几个工具）
             "mcp": (getattr(getattr(getattr(svc, "windows", None), "mcp_bridge", None), "health", lambda: None)()),
             "hooks": (svc.hooks.health() if getattr(svc, "hooks", None) else None),
@@ -340,12 +354,19 @@ def create_app(svc: WebServices) -> FastAPI:
         win_rows = []
         for w in svc.windows.list():
             st = svc.windows.status(w.id)
+            try:
+                eff = svc.windows.params_for(w)
+            except Exception:  # noqa: BLE001 — overview never 500s on params
+                eff = {}
             win_rows.append({
                 "id": w.id, "name": w.name, "role": w.role, "model": w.model,
                 "mode": w.mode, "status": w.status,
                 "current_task": st.get("current_task", ""),
                 "workspace_path": w.workspace_path,
                 "last_output": st.get("last_output", ""),
+                # v0.33.0：总览工位卡显示审批策略徽标（与工位页一致）
+                "trust": str((w.params or {}).get("trust", "normal")),
+                "approval_mode": str(eff.get("approval_mode") or "manual"),
             })
         job_rows = []
         for j in svc.jobs.list():

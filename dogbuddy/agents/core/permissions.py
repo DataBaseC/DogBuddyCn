@@ -211,6 +211,11 @@ class PermissionGate:
         mode = (ctx.mode or "BUILD").upper()
         scheduled = bool(ctx.extra.get("scheduled"))
         confirmed = bool(ctx.extra.get("confirmed"))
+        # v0.33.0：审批策略。auto/full 的"自动放行"统一由 AgentLoop._approval_flow
+        # 处理（留审批审计）；这里只决定是否需要确认、边界是否放行。
+        approval_mode = str(ctx.extra.get("approval_mode") or "manual").strip().lower()
+        if approval_mode not in ("manual", "auto", "full"):
+            approval_mode = "manual"
 
         # --- v0.10.50 · 方案B：宿主机命令**每次都要人确认** ---
         # 背景（P0，2026-10-22 实测）：应用进程的 env 里有 DOGBUDDY_PANEL_TOKEN
@@ -226,7 +231,8 @@ class PermissionGate:
                 needs_confirm=True, irreversible=True)
 
         # --- hard rule: unattended scheduled tasks never run in AUTO ---
-        if mode == "AUTO" and scheduled:
+        # full（全部权限）是显式 opt-in，允许无人值守 AUTO；auto 仍保留该限制。
+        if mode == "AUTO" and scheduled and approval_mode != "full":
             return GateDecision(False, "AUTO mode is forbidden for unattended scheduled tasks; use BUILD")
 
         if mode == "AUTO":
@@ -234,10 +240,16 @@ class PermissionGate:
             # 不能越过工作区——否则 API/配置误设 AUTO 就变成任意文件写。
             if permission == "write":
                 path = str(args.get("path", ""))
-                if path and _outside_workspace(path, ctx.workspace):
-                    return GateDecision(False, f"AUTO mode: write outside workspace denied ({path})")
                 if path and PANEL_PATH_PATTERN.search(path):
                     return GateDecision(False, "modifying AegisServerPanel files is forbidden")
+                if path and _outside_workspace(path, ctx.workspace):
+                    if approval_mode == "full":
+                        if confirmed:
+                            return GateDecision(True)
+                        return GateDecision(
+                            False, f"full access: write outside workspace ({path})",
+                            needs_confirm=True)
+                    return GateDecision(False, f"AUTO mode: write outside workspace denied ({path})")
             return self._check_dangerous(args, ctx, confirmed, allow_all=True)
 
         if mode == "PLAN":
@@ -248,10 +260,16 @@ class PermissionGate:
         # --- BUILD ---
         if permission == "write":
             path = str(args.get("path", ""))
-            if path and _outside_workspace(path, ctx.workspace):
-                return GateDecision(False, f"BUILD mode: write outside workspace denied ({path})")
             if path and PANEL_PATH_PATTERN.search(path):
                 return GateDecision(False, "modifying AegisServerPanel files is forbidden")
+            if path and _outside_workspace(path, ctx.workspace):
+                if approval_mode == "full":
+                    if confirmed:
+                        return GateDecision(True)
+                    return GateDecision(
+                        False, f"full access: write outside workspace ({path})",
+                        needs_confirm=True)
+                return GateDecision(False, f"BUILD mode: write outside workspace denied ({path})")
             return GateDecision(True)
 
         if permission == "shell":
@@ -349,6 +367,9 @@ class PermissionGate:
     def _check_dangerous(self, args: dict[str, Any], ctx: ToolContext, confirmed: bool,
                          allow_all: bool) -> GateDecision:
         command = str(args.get("command", ""))
+        approval_mode = str(ctx.extra.get("approval_mode") or "manual").strip().lower()
+        if approval_mode not in ("manual", "auto", "full"):
+            approval_mode = "manual"
         if not command:
             return GateDecision(True)
         # AegisServerPanel 的安装/配置**任何权限下都不得触碰**（DEV_PROMPT 禁止事项）。
@@ -386,10 +407,16 @@ class PermissionGate:
                 if matched:
                     return GateDecision(True)
         flag = bool(irreversible)
-        if allow_all and ctx.extra.get("manual"):
+        if allow_all and (ctx.extra.get("manual") or approval_mode in ("auto", "full")):
             # AUTO on a manual session: still surface the danger, needs explicit confirm
             return GateDecision(
                 False, f"dangerous command ({reason}) requires user confirmation",
+                needs_confirm=True, irreversible=flag)
+        if approval_mode in ("auto", "full"):
+            # Even without an interactive channel, loop auto-approval will replay it
+            # (audited). e.g. unattended AUTO + full.
+            return GateDecision(
+                False, f"dangerous command ({reason}) requires auto-approval",
                 needs_confirm=True, irreversible=flag)
         if self.confirm_available:
             return GateDecision(

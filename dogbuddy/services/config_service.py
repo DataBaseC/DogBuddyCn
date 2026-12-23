@@ -40,6 +40,12 @@ class ConfigService:
         try:
             if key == "report.default_strategy":
                 return
+            if key.startswith("approval."):
+                field = key.split(".", 1)[1]
+                approval = getattr(self.app, "approval", None)
+                if approval is not None and hasattr(approval, field):
+                    setattr(approval, field, value)
+                return
             if key.startswith("llm.retry."):
                 field = key.split(".")[-1]
                 setattr(self.app.llm.retry, field, value)
@@ -51,8 +57,22 @@ class ConfigService:
             pass
 
     def dump(self) -> dict[str, Any]:
-        keys = ["report.default_strategy"]
-        return {k: self.get(k) for k in keys}
+        # v0.33.0：审批设置卡（approval.*）此前只写不读——`dump()` 只回
+        # report.default_strategy，导致设置页永远显示默认值/保存后看不见。
+        keys = ["report.default_strategy", "approval.mode",
+                "approval.allowlist", "approval.escalation_review"]
+        out = {k: self.get(k) for k in keys}
+        # YAML `approval:` 作为默认回退（DB 未写时也能在 UI 看到真实生效值）
+        app_approval = getattr(self.app, "approval", None) if self.app is not None else None
+        if app_approval is not None:
+            if out.get("approval.mode") is None:
+                out["approval.mode"] = getattr(app_approval, "mode", "manual")
+            if out.get("approval.allowlist") is None:
+                out["approval.allowlist"] = list(getattr(app_approval, "allowlist", []) or [])
+            if out.get("approval.escalation_review") is None:
+                out["approval.escalation_review"] = bool(
+                    getattr(app_approval, "escalation_review", False))
+        return out
 
     def set_report_strategy(self, strategy: str) -> None:
         if strategy not in ("silent", "brief", "detailed"):

@@ -179,6 +179,7 @@ class ShellTool:
                     logger.warning("dynamic audit failed", exc_info=True)
             if risks:
                 detail = (f"elevated={elevated} trust={((ctx.extra or {}).get('trust') or '')} "
+                          f"approval_mode={((ctx.extra or {}).get('approval_mode') or '')} "
                           f"cmd={command[:200]} risks="
                           f"{[r['reason'] for r in risks]}")
                 if audit is not None:

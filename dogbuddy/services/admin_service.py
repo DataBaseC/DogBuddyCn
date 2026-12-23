@@ -65,9 +65,12 @@ class AdminService:
         self_update: Callable[..., dict] | None = None,
         #: v0.19.0：Shadow intake（只记录，不接管执行）
         intake: Any = None,
+        #: v0.33.0：审批策略读取（DB approval.mode / YAML 回退）；None → 读 config
+        approval_config: Callable[..., Any] | None = None,
     ):
         self.db = db
         self.intake = intake
+        self.approval_config = approval_config
         self.llm_factory = llm_factory
         self.windows = windows
         self.jobs = jobs
@@ -390,6 +393,8 @@ class AdminService:
                           ask_user_fn=self._confirm_asker(sender),
                           extra={"manual": True, "conversation": sender,
                                  "decisions": self.decisions,
+                                 # v0.33.0：auto/full 时 server_exec/不可逆命令自动放行
+                                 "approval_mode": self._approval_mode(),
                                  # v0.10.51：工具调用实时回执 → SSE admin.tool
                                  "on_tool": self._tool_emitter(sender),
                                  # v0.11.0：成本账本（每次 LLM 调用记一笔；
@@ -556,6 +561,20 @@ class AdminService:
         def ask(question: str, options: list | None = None):
             return self._await_decision(sender, question, list(options or ["批准", "拒绝"]))
         return ask
+
+    def _approval_mode(self) -> str:
+        """Global approval policy for admin turns: manual (default) | auto | full."""
+        try:
+            if callable(self.approval_config):
+                mode = self.approval_config("approval.mode", "manual")
+            elif getattr(self, "config", None) is not None:
+                mode = self.config.get("approval.mode", "manual")
+            else:
+                mode = "manual"
+        except Exception:  # noqa: BLE001 — config read never breaks admin chat
+            mode = "manual"
+        mode = str(mode or "manual").strip().lower()
+        return mode if mode in ("manual", "auto", "full") else "manual"
 
     async def _await_decision(self, sender: str, question: str,
                              options: list[str]) -> str:

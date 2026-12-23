@@ -28,6 +28,9 @@
     /** @type {Object.<string,string>} 工位 id → 名称 */
     names: {},
     loaded: false,
+    /** @type {'manual'|'auto'|'full'} 当前审批策略（approval.mode） */
+    mode: 'manual',
+    modeLoaded: false,
 
     /* ---------------- 工位名解析 ---------------- */
 
@@ -75,12 +78,141 @@
         Decisions.loaded = true;
         Decisions.updateBadge((res[0] && res[0].pending_count) || pendingRes.length);
         Decisions.render();
+        Decisions.loadMode();
       }).catch(function (e) {
         if (host) {
           host.innerHTML = '<div class="empty"><div class="empty-title">加载失败</div>' +
             '<div class="empty-desc">' + U.esc(e && e.message ? e.message : e) + '</div></div>';
         }
       });
+    },
+
+    /* ---------------- 审批策略快捷条（v0.33.0） ---------------- */
+
+    modeName: function (m) {
+      return { manual: '人工审批', auto: '自动审批', full: '全部权限' }[m] || '人工审批';
+    },
+
+    modeDesc: function (m) {
+      return {
+        manual: '命中危险/不可逆/宿主机命令会进入下方待决，需要你点批准。',
+        auto: '所有确认类操作自动放行并写审计，不再产生审批待决；工作区边界、PLAN 只读与 ServerPanel 保护仍在。',
+        full: '自动审批 + shell/文件工具越界 + 无人值守 AUTO；PLAN 只读、ServerPanel 文件保护与作用域裁决仍在。'
+      }[m] || '';
+    },
+
+    /** 拉取 approval.mode（失败静默按 manual 展示，绝不阻塞待决列表）。 */
+    loadMode: function () {
+      return A.config.get().then(function (raw) {
+        var cfg = (raw && raw.config) || raw || {};
+        var m = String(cfg['approval.mode'] || 'manual').toLowerCase();
+        Decisions.mode = ['manual', 'auto', 'full'].indexOf(m) >= 0 ? m : 'manual';
+        Decisions.modeLoaded = true;
+        Decisions.renderAutoBar();
+      }).catch(function () {
+        Decisions.renderAutoBar();
+      });
+    },
+
+    /** 渲染「审批策略」快捷条 + 待审批一键放行。 */
+    renderAutoBar: function () {
+      var host = document.getElementById('dec-auto-bar');
+      if (!host) return;
+      var mode = Decisions.mode || 'manual';
+      var approvals = Decisions.pending.filter(function (d) { return Decisions.isApproval(d); });
+      var badge = mode === 'manual' ? 'badge-grey' : (mode === 'auto' ? 'badge-gold' : 'badge-red');
+      var modeBtn = function (m, label, cls) {
+        return '<button type="button" class="btn ' + cls + ' btn-sm dec-auto-btn' +
+          (mode === m ? ' active' : '') + '" data-auto-mode="' + m + '">' + label + '</button>';
+      };
+      host.innerHTML =
+        '<div class="dec-auto-card' + (mode === 'manual' ? '' : ' dec-auto-on') + '">' +
+          '<div class="dec-auto-main">' +
+            '<div class="dec-auto-title">' + U.icon('shield', 'sm') + '审批策略：' +
+              '<span class="badge ' + badge + '">' + Decisions.modeName(mode) + '</span></div>' +
+            '<div class="dec-auto-desc">' + U.esc(Decisions.modeDesc(mode)) + '</div>' +
+          '</div>' +
+          '<div class="dec-auto-actions">' +
+            modeBtn('manual', '人工审批', 'btn-ghost') +
+            modeBtn('auto', '自动审批', 'btn-soft') +
+            modeBtn('full', '全部权限', 'btn-danger') +
+            (approvals.length
+              ? '<button type="button" class="btn btn-primary btn-sm" data-approve-all>' +
+                U.icon('check', 'sm') + '批准全部待审批（' + approvals.length + '）</button>'
+              : '') +
+          '</div>' +
+        '</div>';
+      U.$$('[data-auto-mode]', host).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var m = b.getAttribute('data-auto-mode');
+          if (m === Decisions.mode) return;
+          Decisions.setMode(m, b);
+        });
+      });
+      var allBtn = U.$('[data-approve-all]', host);
+      if (allBtn) allBtn.addEventListener('click', function () { Decisions.approveAll(allBtn); });
+    },
+
+    /** 切换审批策略；full 需要二次确认。 */
+    setMode: function (mode, btn) {
+      if (['manual', 'auto', 'full'].indexOf(mode) < 0) return;
+      var doSet = function () {
+        U.$$('.dec-auto-btn').forEach(function (x) { x.disabled = true; });
+        A.config.set('approval.mode', mode).then(function () {
+          Decisions.mode = mode;
+          Decisions.modeLoaded = true;
+          var appr = (global.DogBuddyViews || {}).Approval;
+          if (appr) appr.mode = mode;
+          U.toast('success', '审批策略已切换为：' + Decisions.modeName(mode));
+          Decisions.renderAutoBar();
+        }).catch(function (e) {
+          U.$$('.dec-auto-btn').forEach(function (x) { x.disabled = false; });
+          U.toast('error', '切换失败：' + (e && e.message ? e.message : e));
+        });
+      };
+      if (mode === 'full' && U.confirm) {
+        U.confirm({
+          title: '开启「全部权限」？',
+          danger: true,
+          okLabel: '确认开启',
+          text: '之后危险/不可逆/宿主机命令自动放行，shell/文件工具可越界，无人值守 AUTO 也可执行。' +
+                '每次自动放行写审计；PLAN 只读、ServerPanel 文件保护与作用域裁决仍然生效。'
+        }).then(function (ok) { if (ok) doSet(); });
+        return;
+      }
+      doSet();
+    },
+
+    /** 一键批准当前所有"审批类"待决（不误批普通提问）。 */
+    approveAll: function (btn) {
+      var approvals = Decisions.pending.filter(function (d) { return Decisions.isApproval(d); });
+      if (!approvals.length) return;
+      var go = function () {
+        if (btn) { btn.disabled = true; btn.textContent = '批准中…'; }
+        var chain = Promise.resolve();
+        var ok = 0;
+        approvals.forEach(function (d) {
+          chain = chain.then(function () {
+            return A.decisions.answer(d.id, '批准').then(function () { ok += 1; });
+          });
+        });
+        chain.then(function () {
+          U.toast('success', '已批准 ' + ok + ' 条待审批事项');
+        }).catch(function (e) {
+          U.toast('warn', '部分批准失败（已批准 ' + ok + ' 条）：' + (e && e.message ? e.message : e));
+        }).then(function () {
+          return Decisions.load();
+        });
+      };
+      if (U.confirm) {
+        U.confirm({
+          title: '批准全部待审批（' + approvals.length + ' 条）？',
+          okLabel: '全部批准',
+          text: '会逐条提交「批准」；普通提问类待决不受影响。'
+        }).then(function (yes) { if (yes) go(); });
+      } else {
+        go();
+      }
     },
 
     /* ---------------- 红点 ---------------- */
@@ -229,6 +361,7 @@
       }
 
       Decisions.bind();
+      Decisions.renderAutoBar();
     },
 
     /* ---------------- 交互（每次 render 后重绑，幂等） ---------------- */
@@ -378,6 +511,7 @@
           if (emptyNode) Decisions.render();
           else host.insertAdjacentHTML('afterbegin', Decisions.card(d));
           Decisions.bind();
+          Decisions.renderAutoBar();
         }
       } else {
         Decisions.load(); /* payload 不全：整页刷新兜底 */

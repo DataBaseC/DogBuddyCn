@@ -40,6 +40,11 @@ def _resolve_in_workspace(ctx: ToolContext, path: Any) -> Path:
         raise ValueError("path must be a non-empty string")
     target = (ws / raw).resolve()
     if target != ws and not target.is_relative_to(ws):
+        # v0.33.0：full（全部权限）允许文件工具越界（由 PermissionGate 的
+        # full-access 自动审批 + 审计把关）；PLAN 只读与 ServerPanel 文件保护仍生效。
+        mode = str((getattr(ctx, "extra", None) or {}).get("approval_mode", "")).strip().lower()
+        if mode == "full":
+            return target
         raise ValueError(f"path escapes workspace, rejected: {raw}")
     return target
 

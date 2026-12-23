@@ -36,10 +36,23 @@
   }
   /* 信任级徽标：params.trust == "elevated" → 金色 ELEVATED，否则「常规」 */
   function trustBadge(w) {
-    var trust = w && w.params && w.params.trust;
+    var trust = (w && (w.trust || (w.params && w.params.trust))) || 'normal';
     return trust === 'elevated'
       ? '<span class="badge badge-gold" title="信任级 elevated：可执行高危命令（仍需审批）">ELEVATED</span>'
       : '<span class="badge badge-grey" title="信任级：常规">常规</span>';
+  }
+  /* 审批策略徽标（v0.33.0）：effective_params 已解析工位/项目/全局；manual 不额外占位 */
+  function approvalBadge(w) {
+    var mode = (w && w.approval_mode) ||
+      (w && w.effective_params && w.effective_params.approval_mode) ||
+      (w && w.params && w.params.approval_mode) || '';
+    if (mode === 'auto') {
+      return '<span class="badge badge-gold" title="审批策略：自动审批（所有确认类操作自动放行，写审计）">自动审批</span>';
+    }
+    if (mode === 'full') {
+      return '<span class="badge badge-red" title="审批策略：全部权限（自动审批 + 越界 + 无人值守 AUTO）">全部权限</span>';
+    }
+    return '';
   }
 
   /* ============================================================
@@ -140,7 +153,7 @@
           '<div class="win-card-badges">' +
           '<span class="badge badge-blue">' + U.esc(w.role || 'worker') + '</span>' +
           '<span class="badge badge-violet">' + U.esc(w.mode || 'BUILD') + '</span>' +
-          trustBadge(w) +
+          trustBadge(w) + approvalBadge(w) +
           (w.model ? '<span class="badge badge-grey mono">' + U.esc(w.model) + '</span>' : '') +
           '</div>' +
           '<div class="win-card-task"><b>当前</b>' + U.esc(w.current_task || '空闲待命') + '</div>' +
@@ -266,7 +279,7 @@
           (w.model ? '' : '（继承）') + '</div>' +
           '</div>' +
           (key === 'running' || key === 'busy' ? '<span class="badge badge-blue">运行</span>' : '') +
-          trustBadge(w) +
+          trustBadge(w) + approvalBadge(w) +
           '</div>';
       }).join('');
       U.$$('.win-item', host).forEach(function (item) {
@@ -517,7 +530,7 @@
         '<div><div class="win-detail-title">' + statusDot(w.status) + U.esc(w.name) +
         '<span class="badge ' + (isPaused ? 'badge-violet' : 'badge-green') +
         '" id="win-status-badge">' +
-        U.esc(statusLabel(w.status)) + '</span>' + trustBadge(w) + '</div>' +
+        U.esc(statusLabel(w.status)) + '</span>' + trustBadge(w) + approvalBadge(w) + '</div>' +
         '<div class="card-sub" style="margin-top:4px">' + U.esc(w.workspace_path || '') + '</div></div>' +
         '<div class="win-detail-actions">' +
         /* v0.10.39：工作区入口（owner："挨个翻文件夹找成果太麻烦"） */
@@ -1202,6 +1215,15 @@
           '<div class="field"><span class="field-label">模式</span>' +
           '<select class="select" id="nw-mode"><option>BUILD</option><option>PLAN</option><option>AUTO</option></select>' +
           '</div></div>' +
+          '<div class="field"><span class="field-label">审批策略</span>' +
+          '<select class="select" id="nw-approval">' +
+          '<option value="">跟随全局（默认人工审批）</option>' +
+          '<option value="manual">人工审批（每次点待决）</option>' +
+          '<option value="auto">自动审批（不再问，写审计）</option>' +
+          '<option value="full">全部权限（自动 + 越界 + 无人值守 AUTO）</option>' +
+          '</select>' +
+          '<div class="hint">“自动审批”会放行危险/不可逆命令与宿主机 server_exec；' +
+          '“全部权限”还会放开 shell/文件越界与无人值守 AUTO。PLAN 只读与 ServerPanel 文件保护不变。</div></div>' +
           '<div class="field"><span class="field-label">工作区路径（可选）</span>' +
           '<input class="input" id="nw-ws" placeholder="留空则使用默认工作区"></div>' +
           '<div class="set-two">' +
@@ -1260,6 +1282,8 @@
                 params.compact_threshold = thr;
               }
               if (ctxRaw !== '') params.max_context_tokens = Number(ctxRaw);
+              var apprVal = body.querySelector('#nw-approval').value;
+              if (apprVal) params.approval_mode = apprVal;
               if (Object.keys(params).length) payload.params = params;
               A.windows.create(payload).then(function () {
                 U.toast('success', '工位已创建');

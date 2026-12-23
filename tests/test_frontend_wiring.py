@@ -291,3 +291,20 @@ def test_chat_toolbar_is_distinct_from_tool_details():
     assert ".chat-toolbar" in css and ".chat-tools > summary" in css
     assert re.search(r"\.chat-tools\s*\{[^}]*display:\s*flex", css) is None, \
         "工具栏样式仍误用 .chat-tools"
+
+
+def test_approval_policy_ui_is_wired():
+    """v0.33.0：设置页 / 待决页都要有 人工→自动→全部权限 入口，且接上 approval.mode。"""
+    html = _read(INDEX)
+    assert 'id="dec-auto-bar"' in html
+    dec = _read(STATIC / "js" / "views-decisions.js")
+    assert "approval.mode" in dec and "data-auto-mode" in dec
+    assert "approveAll" in dec and "dec-auto-card" in dec
+    appr = _read(STATIC / "js" / "views-approval.js")
+    assert "approval.mode" in appr and "全部权限" in appr and "自动审批" in appr
+    params = _read(STATIC / "js" / "views-params.js")
+    assert "approval_mode" in params
+    main = _read(STATIC / "js" / "views-main.js")
+    assert "approval_mode" in main and "approvalBadge" in main
+    example = _read(REPO / "config.example.yaml")
+    assert "approval:" in example and "mode: manual" in example

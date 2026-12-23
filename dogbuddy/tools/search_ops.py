@@ -55,6 +55,9 @@ def _resolve_in_workspace(ctx: ToolContext, path: Any) -> Path:
     raw = str(path if path is not None else ".").strip() or "."
     target = (ws / raw).resolve()
     if target != ws and not target.is_relative_to(ws):
+        mode = str((getattr(ctx, "extra", None) or {}).get("approval_mode", "")).strip().lower()
+        if mode == "full":
+            return target
         raise ValueError(f"path escapes workspace, rejected: {raw}")
     return target
 

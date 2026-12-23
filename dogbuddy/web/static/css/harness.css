@@ -185,6 +185,49 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--acc-1); font-size: 11.5px; cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
 
+/* ---------------- 审批策略（v0.33.0）：设置卡 + 待决页快捷条 ---------------- */
+.appr-warn {
+  margin: 10px 0 12px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg-1);
+  color: var(--tx-2); font-size: 12px; line-height: 1.65;
+}
+.appr-warn b { color: var(--tx-1); }
+.appr-warn code {
+  color: #cfe0ff; background: rgba(91, 147, 255, 0.12);
+  padding: 1px 5px; border-radius: 5px; font-size: 11px;
+}
+.appr-adv { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 10px; }
+.appr-adv > summary { cursor: pointer; color: var(--tx-2); font-size: 12px; padding: 3px 0; }
+.appr-adv > summary:hover { color: var(--tx-1); }
+.appr-adv-body { padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+
+.dec-auto-card {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 10px 14px;
+  padding: 11px 13px; margin-bottom: 12px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: linear-gradient(180deg, var(--bg-2), rgba(20, 28, 38, 0.9));
+}
+.dec-auto-card.dec-auto-on { border-color: rgba(251, 191, 36, 0.32); }
+.dec-auto-main { min-width: 0; flex: 1 1 360px; }
+.dec-auto-title {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 12.5px; font-weight: 600; color: var(--tx-1); margin-bottom: 3px;
+}
+.dec-auto-title .ic { color: var(--acc-1); }
+.dec-auto-desc { font-size: 11.5px; color: var(--tx-3); line-height: 1.6; }
+.dec-auto-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.dec-auto-btn { white-space: nowrap; }
+.dec-auto-btn.active { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35); opacity: 1; }
+.dec-auto-btn:disabled { opacity: 0.55; cursor: default; }
+
+@media (max-width: 720px) {
+  .dec-auto-card { align-items: flex-start; flex-direction: column; }
+  .dec-auto-main { flex: none; width: 100%; }
+  .dec-auto-actions { width: 100%; }
+  .dec-auto-actions .btn { flex: 1 1 auto; justify-content: center; }
+}
+
 /* 工位聊天气泡在窄屏占满 */
 @media (max-width: 1200px) {
   .chat-layout { grid-template-columns: 1fr; }

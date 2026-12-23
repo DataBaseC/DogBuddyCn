@@ -373,6 +373,16 @@ class WindowManager:
         except Exception:  # noqa: BLE001 — config read never breaks a run
             return []
 
+    def _approval_mode_global(self) -> str:
+        """Global default approval policy: manual (default) | auto | full."""
+        if self.approval_config is None:
+            return "manual"
+        try:
+            mode = str(self.approval_config("approval.mode", "manual") or "manual").strip().lower()
+        except Exception:  # noqa: BLE001 — config read never breaks a run
+            return "manual"
+        return mode if mode in ("manual", "auto", "full") else "manual"
+
     def _approval_reviewer(self, w: Any) -> Any:
         """T4.3 托管代审: an independent LLM reviewer when the owner delegates.
 
@@ -446,21 +456,28 @@ class WindowManager:
 
     def params_for(self, w: Window) -> dict:
         """Effective params for this window (T7.2: 工位→项目→profile→全局)."""
+        out: dict[str, Any] = {}
         if self.param_resolver is not None:
             project = self.project_for(w)
             try:
-                return dict(self.param_resolver(w, project=project) or {})
+                out = dict(self.param_resolver(w, project=project) or {})
             except TypeError:
                 # 兼容只接受单参数的旧解析器（第三方注入）
                 try:
-                    return dict(self.param_resolver(w) or {})
+                    out = dict(self.param_resolver(w) or {})
                 except Exception:  # noqa: BLE001
                     pass
             except Exception:  # noqa: BLE001
                 logger.warning("param resolver failed", exc_info=True)
-        return {"max_iterations": self.max_iterations,
-                "max_context_tokens": self.max_context_tokens,
-                "compact_threshold": self.threshold}
+        if not out:
+            out = {"max_iterations": self.max_iterations,
+                   "max_context_tokens": self.max_context_tokens,
+                   "compact_threshold": self.threshold}
+        # v0.33.0：审批策略的默认值来自全局 `approval.mode`，工位/项目可覆盖；
+        # 在 DTO/执行上下文里都给出"已解析"的值（param_sources 仍如实标 inherited）。
+        if not out.get("approval_mode"):
+            out["approval_mode"] = self._approval_mode_global()
+        return out
 
     def _router(self, window_id: str, run_id: str = "", task_class: str = "worker"):
         """模型分级路由（0.12.0）：工位作用域 + 按角色区分任务类型。
@@ -637,6 +654,12 @@ class WindowManager:
     def _check_params(cls, params: dict | None) -> dict:
         """校验/规范化工位参数覆盖。未知键原样保留（可能给扩展用），已知键必须合法。"""
         out = dict(params or {})
+        if "approval_mode" in out:
+            mode = str(out.get("approval_mode") or "").strip().lower()
+            if mode not in ("", "manual", "auto", "full"):
+                raise ValueError(
+                    f"approval_mode 必须是 ''（继承全局）/ manual / auto / full：{out.get('approval_mode')!r}")
+            out["approval_mode"] = mode
         for key, (lo, hi) in cls._PARAM_RANGES.items():
             if key not in out or out[key] is None or out[key] == "":
                 continue
@@ -1261,6 +1284,10 @@ class WindowManager:
                    # T4.2: trust level from workbench params + allowlist from config
                    "trust": (w.params or {}).get("trust", "normal"),
                    "approval_allowlist": self._approval_allowlist(),
+                   # v0.33.0：审批策略（工位/项目覆盖 → 全局 approval.mode）。auto/full
+                   # 由 AgentLoop 自动放行并写 approval:auto_approved 审计；full 另外
+                   # 放宽 shell/文件越界与无人值守 AUTO（PLAN 只读与作用域/面板红线不变）。
+                   "approval_mode": str(p.get("approval_mode") or self._approval_mode_global()),
                    # T9.1：作用域校验的兜底依据（主管给自己项目建任务时用）
                    "project_id": getattr(w, "project_id", "") or "",
                    # T9.6：审批逐级路由（员工→主管→管理员）+ 向主管投递的通道

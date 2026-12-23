@@ -178,7 +178,7 @@ class DogBuddyApp:
             cost=self.cost,
             # v0.12.0：分级路由（工位按角色区分任务类型）
             routing=self.routing,
-            approval_config=lambda k, d=None: self.config_svc.get(k, d),
+            approval_config=self._approval_config_get,
             mcp_bridge=self.mcp,
             queue_store=self.kernel_store,
             route_mode=str(getattr(config.kernel, "route", "off") or "off"),
@@ -280,6 +280,7 @@ class DogBuddyApp:
             panel=self.panel, runs=self.runs,
             # v0.32.0：管理员循环也用统一预算（此前硬编码 20，自检/长对话撞上限）。
             max_iterations=max(20, int(getattr(config, "max_iterations", 60) or 60)),
+            approval_config=self._approval_config_get,
             # v0.10.50（方案B）：server_exec 的人工确认走待决队列
             decisions=self.decisions,
             # v0.11.0：管理员对话的每次 LLM 调用也进成本账
@@ -488,6 +489,24 @@ class DogBuddyApp:
             mcp = getattr(self.config, "mcp", None)
             if mcp is not None and hasattr(mcp, attr):
                 return getattr(mcp, attr)
+        except Exception:  # noqa: BLE001
+            pass
+        return default
+
+    def _approval_config_get(self, key: str, default: Any = None) -> Any:
+        """Approval policy: DB config (`approval.*`) wins, YAML `approval:` is fallback."""
+        sentinel = object()
+        try:
+            val = self.config_svc.get(key, sentinel)
+            if val is not sentinel:
+                return val
+        except AttributeError:
+            pass
+        try:
+            attr = key.split(".", 1)[1] if key.startswith("approval.") else key
+            section = getattr(self.config, "approval", None)
+            if section is not None and hasattr(section, attr):
+                return getattr(section, attr)
         except Exception:  # noqa: BLE001
             pass
         return default

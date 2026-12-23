@@ -192,9 +192,31 @@
         ? '<div class="param-group-title">重试（retry）</div>' : '';
       return head + rowHTML(w, f);
     }).join('');
+    var apprOverride = (w.params || {}).approval_mode || '';
+    var apprSrc = (w.param_sources || {}).approval_mode || (apprOverride ? 'window' : 'inherited');
+    var apprRow =
+      '<div class="param-row" data-field-row="approval_mode">' +
+      '<div class="param-row-label">' +
+      '<span class="param-name">审批策略</span>' +
+      '<span class="hint">跟随全局 approval.mode；auto=自动审批所有确认类操作，' +
+      'full=全部权限（自动审批 + shell/文件越界 + 无人值守 AUTO）。' +
+      'PLAN 只读与 ServerPanel 文件保护仍然生效。</span></div>' +
+      '<div class="param-row-input">' +
+      '<select class="select" data-field="approval_mode">' +
+      '<option value="">跟随全局</option>' +
+      '<option value="manual"' + (apprOverride === 'manual' ? ' selected' : '') + '>人工审批</option>' +
+      '<option value="auto"' + (apprOverride === 'auto' ? ' selected' : '') + '>自动审批</option>' +
+      '<option value="full"' + (apprOverride === 'full' ? ' selected' : '') + '>全部权限</option>' +
+      '</select></div>' +
+      '<div class="param-row-side">' + sourceBadge(apprSrc) +
+      (apprSrc === 'window'
+        ? '<button type="button" class="btn btn-ghost btn-sm param-reset" data-reset="approval_mode" ' +
+          'title="删掉本行覆盖，回落继承值">恢复继承</button>'
+        : '') +
+      '</div></div>';
     return '<p class="hint param-tip">只把被你改过的键存为工位覆盖，没动过的键保持继承；' +
       '「恢复继承」或清空输入框 = 删掉该键覆盖。保存采用整体替换语义。</p>' +
-      '<div class="param-panel">' + rows + '</div>';
+      '<div class="param-panel">' + apprRow + rows + '</div>';
   }
 
   /**
@@ -236,6 +258,17 @@
       var r = validateField(field, raw);
       if (!r.ok) return { ok: false, msg: r.msg };
       if (r.value !== original) setOverride(params, field.key, r.value);
+    }
+    /* v0.33.0：审批策略（非数字，单独处理；空 = 继承全局） */
+    var apprSel = body.querySelector('[data-field="approval_mode"]');
+    if (apprSel && apprSel.tagName === 'SELECT') {
+      var apprVal = String(apprSel.value || '').trim();
+      var apprOrig = params.approval_mode;
+      if (apprVal === '') {
+        if (apprOrig !== undefined) delete params.approval_mode;
+      } else if (apprVal !== apprOrig) {
+        params.approval_mode = apprVal;
+      }
     }
     return { ok: true, params: params };
   }
